@@ -930,7 +930,10 @@ local function session_picker(all)
       return ""
     end
     local t = os.time({ year = y, month = mo, day = d, hour = h, min = mi, sec = s }) -- read as local
-    return os.date("%Y-%m-%d %H:%M", t + os.time() - os.time(os.date("!*t")))
+    -- the offset at that time, DST included ("!*t" alone says isdst=false: an hour off in summer)
+    local utc = os.date("!*t", t)
+    utc.isdst = os.date("*t", t).isdst
+    return os.date("%Y-%m-%d %H:%M", t + (t - os.time(utc)))
   end
   local function act(picker, fn)
     local selected = picker:selected({ fallback = true })
