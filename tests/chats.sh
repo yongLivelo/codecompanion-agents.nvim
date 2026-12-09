@@ -1,0 +1,268 @@
+#!/bin/bash
+
+# CodeCompanion chat switching (lua/codecompanion_agents/init.lua) in headless Neovim:
+# the agent bar (only while two chats are open), <C-^>, <leader>a1 and ]a between chats, the zoom
+# tab (:CodeCompanionZoom in and out), a saved session the agent no longer has (skipped without an
+# error, its draft kept; still loaded when the session listing fails), and an unsent prompt saved on
+# quit and put back by <leader>ac in a fresh Neovim, also after a side chat with its own unsent
+# prompt in a Neovim that never restored (both come back), and that a :cd before quitting leaves
+# the other folder's saved chats alone, and that a chat another Neovim (which restored the same
+# folder too) saved meanwhile is kept, also when both quit at the same moment.
+# Runs with tests/init.lua; needs `opencode` installed.
+# usage: tests/chats.sh
+
+set -u
+repo=$(dirname -- "$(readlink -f -- "$0")")/..
+work=$(mktemp -d "${TMPDIR:-/tmp}/cc-chats-test.XXXXXX") || exit 1
+trap 'rm -rf -- "$work"' EXIT
+mkdir -p "$work/project" "$work/state"
+
+cat >"$work/switch.lua" <<'LUA'
+vim.notify = function() end
+local out = {}
+local function key(k) vim.api.nvim_feedkeys(vim.keycode(k), "mx", false) end
+local function bar()
+  local win = require("codecompanion").last_chat().ui.winnr
+  local wb = vim.wo[win].winbar
+  vim.g.statusline_winid = win -- set by a real redraw, not by nvim_eval_statusline
+  return wb ~= "" and vim.api.nvim_eval_statusline(wb, { winid = win, use_winbar = true }).str or ""
+end
+vim.cmd("vsplit") -- a code window beside the chat, as in normal use
+vim.cmd("CodeCompanionChat adapter=opencode")
+local first = require("codecompanion").last_chat()
+table.insert(out, "[" .. vim.wo[first.ui.winnr].winbar .. "]") -- one chat: no bar
+vim.cmd("CodeCompanionChat adapter=opencode")
+local second = require("codecompanion").last_chat()
+local function shown()
+  for _, w in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
+    local b = vim.api.nvim_win_get_buf(w)
+    if b == first.bufnr then return "first" elseif b == second.bufnr then return "second" end
+  end
+  return "none"
+end
+table.insert(out, (bar():gsub("%s+$", "")))
+vim.api.nvim_set_current_win(second.ui.winnr)
+key("<C-^>")
+table.insert(out, shown())
+vim.api.nvim_set_current_win(first.ui.winnr)
+key("<C-^>")
+table.insert(out, shown())
+vim.cmd("wincmd t")
+key(" a1")
+table.insert(out, shown())
+vim.api.nvim_set_current_win(first.ui.winnr)
+key("]a")
+table.insert(out, shown())
+-- zoom in: the chat alone in a new tab; zoom out: back in the first tab's pane
+vim.cmd("CodeCompanionZoom")
+table.insert(out, ("%d tabs, %d windows, %s"):format(#vim.api.nvim_list_tabpages(), #vim.api.nvim_tabpage_list_wins(0), shown()))
+vim.cmd("CodeCompanionZoom")
+table.insert(out, ("%d tabs, %d windows, %s"):format(#vim.api.nvim_list_tabpages(), #vim.api.nvim_tabpage_list_wins(0), shown()))
+-- an unsent prompt in the shown chat, saved on quit (no LazyVim session is active here)
+vim.api.nvim_buf_set_lines(second.ui.input.bufnr, 0, -1, false, { "half-written", "question" })
+-- closing the other chat leaves one: the bar goes away
+first:close()
+vim.wait(500)
+table.insert(out, "[" .. vim.wo[second.ui.winnr].winbar .. "]")
+vim.fn.writefile(out, vim.env.OUT)
+vim.cmd("qa!")
+LUA
+
+# a side chat with its own unsent prompt, in a Neovim that never restored the saved chats: quitting
+# must keep the saved ones and add this one
+cat >"$work/throwaway.lua" <<'LUA'
+vim.notify = function() end
+vim.cmd("CodeCompanionChat adapter=opencode")
+local chat = require("codecompanion").last_chat()
+vim.api.nvim_buf_set_lines(chat.ui.input.bufnr, 0, -1, false, { "side question" })
+vim.cmd("qa!")
+LUA
+
+cat >"$work/restore.lua" <<'LUA'
+vim.notify = function() end
+vim.api.nvim_feedkeys(vim.keycode(" ac"), "mx", false) -- no chat open yet: restores the saved ones
+-- the unsent prompts of the open chats (sorted), and how many chats are shown
+local function drafts()
+  local list, shown = {}, 0
+  local open = package.loaded["codecompanion"] and require("codecompanion.interactions.chat").buf_get_chat() or {}
+  for _, entry in ipairs(open) do
+    local prompt = entry.chat.ui.input:get_prompt()
+    if prompt ~= "" then
+      table.insert(list, (prompt:gsub("\n", "|")))
+    end
+    shown = shown + (entry.chat.ui:is_visible() and 1 or 0)
+  end
+  table.sort(list)
+  return list, shown
+end
+vim.wait(3000, function()
+  return #drafts() == 2
+end)
+local list, shown = drafts()
+vim.fn.writefile({ table.concat(list, ";"), tostring(shown) }, vim.env.OUT)
+vim.cmd("qa!")
+LUA
+
+# a saved session the agent no longer has: skipped without an error, its draft kept, and dropped
+# from the record on quit
+cat >"$work/vanished.lua" <<'LUA'
+local errors = {}
+vim.notify = function(msg, level)
+  if level == vim.log.levels.ERROR then table.insert(errors, msg) end
+end
+vim.cmd("CodeCompanionRestore")
+vim.wait(20000, function()
+  local chat = package.loaded["codecompanion"] and require("codecompanion").last_chat()
+  return chat and chat.ui.input:get_prompt() ~= "" and not chat._restoring
+end)
+local chat = require("codecompanion").last_chat()
+vim.fn.writefile({ tostring(#errors), chat and chat.ui.input:get_prompt() or "" }, vim.env.OUT)
+vim.cmd("qa!")
+LUA
+# a session listing that fails (timeout) proves nothing: the saved session is still loaded, not
+# skipped as gone
+cat >"$work/listfail.lua" <<'LUA'
+local loads = 0
+require("codecompanion")
+local C = require("codecompanion.acp")
+local rpc, load = C.send_rpc_request, C.load_session
+C.send_rpc_request = function(self, o)
+  if o.method == "session/list" then return nil end
+  return rpc(self, o)
+end
+C.load_session = function(...) loads = loads + 1; return load(...) end
+vim.cmd("CodeCompanionRestore")
+vim.wait(20000, function()
+  local chat = require("codecompanion").last_chat()
+  return chat and chat.ui.input:get_prompt() ~= "" and not chat._restoring
+end)
+vim.fn.writefile({ tostring(loads) }, vim.env.OUT)
+vim.cmd("qa!")
+LUA
+# a saved session open again (as from <leader>as) in a Neovim that never restored is saved once, with
+# its new draft, not kept twice with the old one
+cat >"$work/reopen.lua" <<'LUA'
+vim.notify = function() end
+vim.cmd("CodeCompanionChat adapter=opencode")
+local chat = require("codecompanion").last_chat()
+vim.wait(20000, function()
+  return chat.acp_connection and chat.acp_connection.session_id ~= nil
+end)
+local conn = chat.acp_connection
+-- drop the empty session it connected with, then stand in for the saved one being loaded
+pcall(conn.send_rpc_request, conn, { method = "session/delete", params = { sessionId = conn.session_id }, timeout = 5000 })
+conn.session_id, conn._loaded_session = "ses_saved", true
+vim.api.nvim_buf_set_lines(chat.ui.input.bufnr, 0, -1, false, { "new draft" })
+vim.cmd("qa!")
+LUA
+# restore here, then :cd into a folder with its own saved chats and quit: that folder's record must
+# keep its chats (this Neovim restored another folder's record, not that one)
+cat >"$work/cdquit.lua" <<'LUA'
+vim.notify = function() end
+vim.api.nvim_feedkeys(vim.keycode(" ac"), "mx", false)
+vim.wait(3000, function()
+  local chat = package.loaded["codecompanion"] and require("codecompanion").last_chat()
+  return chat and chat.ui.input:get_prompt() ~= ""
+end)
+vim.cmd("cd " .. vim.fn.fnameescape(vim.env.SUB))
+vim.cmd("qa!")
+LUA
+# restore here; meanwhile another Neovim that restored this folder too quits and saves a chat it
+# opened: quitting here must keep that chat
+cat >"$work/twin.lua" <<'LUA'
+vim.notify = function() end
+vim.api.nvim_feedkeys(vim.keycode(" ac"), "mx", false)
+vim.wait(3000, function()
+  local chat = package.loaded["codecompanion"] and require("codecompanion").last_chat()
+  return chat and chat.ui.input:get_prompt() ~= ""
+end)
+local saved = vim.json.decode(table.concat(vim.fn.readfile(vim.env.RECORD), ""))
+table.insert(saved, { agent = "opencode", draft = "other nvim chat" })
+vim.fn.writefile({ vim.json.encode(saved) }, vim.env.RECORD)
+vim.cmd("qa!")
+LUA
+# restore here, change the unsent prompt, then quit while another Neovim is in the middle of saving
+# this folder (it holds the lock, then writes what it read before): both must end up in the record
+cat >"$work/lock.lua" <<'LUA'
+vim.notify = function() end
+vim.api.nvim_feedkeys(vim.keycode(" ac"), "mx", false)
+vim.wait(3000, function()
+  local chat = package.loaded["codecompanion"] and require("codecompanion").last_chat()
+  return chat and chat.ui.input:get_prompt() ~= ""
+end)
+local chat = require("codecompanion").last_chat()
+vim.api.nvim_buf_set_lines(chat.ui.input.bufnr, 0, -1, false, { "changed draft" })
+vim.fn.writefile({}, vim.env.QUITTING)
+vim.cmd("qa!")
+LUA
+mkdir -p "$work/gone" "$work/reopen" "$work/sub" "$work/twin" "$work/lock" "$work/state/nvim/codecompanion-chats"
+sub_record="$work/state/nvim/codecompanion-chats/$(printf %s "$work/sub" | tr '/' '%').json"
+echo '[{"agent":"opencode","visible":true,"draft":"sub draft"}]' >"$sub_record"
+twin_record="$work/state/nvim/codecompanion-chats/$(printf %s "$work/twin" | tr '/' '%').json"
+echo '[{"agent":"opencode","visible":true,"draft":"twin draft"}]' >"$twin_record"
+gone_record="$work/state/nvim/codecompanion-chats/$(printf %s "$work/gone" | tr '/' '%').json"
+echo '[{"agent":"opencode","sessionId":"ses_doesnotexist","title":"Gone","visible":true,"draft":"keep me"}]' >"$gone_record"
+lock_record="$work/state/nvim/codecompanion-chats/$(printf %s "$work/lock" | tr '/' '%').json"
+echo '[{"agent":"opencode","visible":true,"draft":"lock draft"}]' >"$lock_record"
+reopen_record="$work/state/nvim/codecompanion-chats/$(printf %s "$work/reopen" | tr '/' '%').json"
+echo '[{"agent":"opencode","sessionId":"ses_saved","title":"Saved","visible":true,"draft":"old draft"}]' >"$reopen_record"
+
+cd "$work/project" || exit 1
+export XDG_STATE_HOME="$work/state"
+# no $TMUX, so the test never sets the real workmux window status
+OUT="$work/out" timeout 60 env -u TMUX nvim --headless -u "$repo/tests/init.lua" -c "luafile $work/switch.lua" >/dev/null 2>&1
+timeout 60 env -u TMUX nvim --headless -u "$repo/tests/init.lua" -c "luafile $work/throwaway.lua" >/dev/null 2>&1
+OUT="$work/out2" timeout 60 env -u TMUX nvim --headless -u "$repo/tests/init.lua" -c "luafile $work/restore.lua" >/dev/null 2>&1
+SUB="$work/sub" timeout 60 env -u TMUX nvim --headless -u "$repo/tests/init.lua" -c "luafile $work/cdquit.lua" >/dev/null 2>&1
+(cd "$work/gone" && OUT="$work/out3" timeout 60 env -u TMUX nvim --headless -u "$repo/tests/init.lua" -c "luafile $work/vanished.lua" >/dev/null 2>&1)
+echo '[{"agent":"opencode","sessionId":"ses_doesnotexist","title":"Gone","visible":true,"draft":"keep me"}]' >"$gone_record"
+(cd "$work/gone" && OUT="$work/out4" timeout 60 env -u TMUX nvim --headless -u "$repo/tests/init.lua" -c "luafile $work/listfail.lua" >/dev/null 2>&1)
+(cd "$work/twin" && RECORD="$twin_record" timeout 60 env -u TMUX nvim --headless -u "$repo/tests/init.lua" -c "luafile $work/twin.lua" >/dev/null 2>&1)
+# the other Neovim is saving: it holds the lock and has read the record (before this one quits)
+mkdir "$lock_record.lock"
+other=$(sed 's/]$/,{"agent":"opencode","draft":"other quitter"}]/' "$lock_record")
+(cd "$work/lock" && QUITTING="$work/quitting" timeout 60 env -u TMUX nvim --headless -u "$repo/tests/init.lua" -c "luafile $work/lock.lua" >/dev/null 2>&1) &
+for _ in $(seq 100); do [ -e "$work/quitting" ] && break; sleep 0.1; done
+sleep 0.3
+printf '%s\n' "$other" >"$lock_record"
+rmdir "$lock_record.lock"
+wait
+(cd "$work/reopen" && timeout 60 env -u TMUX nvim --headless -u "$repo/tests/init.lua" -c "luafile $work/reopen.lua" >/dev/null 2>&1)
+mapfile -t gone <"$work/out3" 2>/dev/null
+mapfile -t listfail <"$work/out4" 2>/dev/null
+mapfile -t got <"$work/out" 2>/dev/null
+mapfile -t again <"$work/out2" 2>/dev/null
+source "$repo/tests/lib.sh"
+check "[]" "${got[0]:-}" 'one chat: no agent bar'
+check " 1 OpenCode  2 OpenCode" "${got[1]:-}" 'two chats: the agent bar lists both, numbered'
+check "first" "${got[2]:-}" '<C-^> flips to the previous chat'
+check "second" "${got[3]:-}" '<C-^> again flips back'
+check "first" "${got[4]:-}" '<leader>a1 shows chat 1'
+check "second" "${got[5]:-}" ']a shows the next chat'
+check "2 tabs, 2 windows, second" "${got[6]:-}" 'zoom puts the chat and its prompt alone in a new tab'
+check "1 tabs, 4 windows, second" "${got[7]:-}" 'zoom again closes that tab and shows the chat in its pane'
+check "[]" "${got[8]:-}" 'closing the other chat removes the bar'
+check "half-written|question;side question" "${again[0]:-}" \
+  'both unsent prompts are back after a restart: the saved one, and the side chat one from a Neovim that never restored'
+check "1" "${again[1]:-}" 'a restored chat is shown'
+
+case $(cat "$sub_record" 2>/dev/null) in
+*'"sub draft"'*) check yes yes ':cd then quit keeps the other folder'"'"'s saved chats' ;;
+*) check yes no ':cd then quit keeps the other folder'"'"'s saved chats' ;;
+esac
+
+check "0" "${gone[0]:-}" 'a vanished saved session gives no error'
+check "keep me" "${gone[1]:-}" 'its unsent prompt is still put back'
+check '[{"agent":"opencode","draft":"keep me","visible":true}]' "$(python3 -c 'import json,sys; print(json.dumps(json.load(open(sys.argv[1])), sort_keys=True, separators=(",", ":")))' "$gone_record" 2>/dev/null)" 'the record keeps the draft and drops the session'
+check "1" "${listfail[0]:-}" 'a failed session listing still tries the load instead of dropping the session'
+check '[["ses_saved","new draft"]]' "$(python3 -c 'import json,sys; print(json.dumps([[e.get("sessionId"), e.get("draft")] for e in json.load(open(sys.argv[1]))], separators=(",", ":")))' "$reopen_record" 2>/dev/null)" \
+  'a saved session open again in a Neovim that never restored is saved once, with its new draft'
+
+check '["other nvim chat","twin draft"]' "$(python3 -c 'import json,sys; print(json.dumps(sorted(e.get("draft") for e in json.load(open(sys.argv[1]))), separators=(",", ":")))' "$twin_record" 2>/dev/null)" \
+  'a chat another Neovim that restored the same folder saved meanwhile is kept on quit'
+
+check '["changed draft","other quitter"]' "$(python3 -c 'import json,sys; print(json.dumps(sorted(e.get("draft") for e in json.load(open(sys.argv[1]))), separators=(",", ":")))' "$lock_record" 2>/dev/null)" \
+  'two Neovims quitting at once: neither overwrites the chats the other saved'
+
+[ "$fails" = 0 ] && echo "ok: codecompanion chats"
+exit "$fails"

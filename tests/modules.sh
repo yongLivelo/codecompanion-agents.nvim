@@ -1,0 +1,138 @@
+#!/bin/bash
+
+# The AI chat's plain modules, without the plugins or any agent (`nvim -l`, under a second):
+# lua/codecompanion_agents/usage_limit.lua reads Claude's "resets 7pm (Asia/Manila)" / "7:30am" / "resets <date>, 3am",
+# Codex's "try again at 8:15 PM." (also with a date), nothing from another error, a reset across a
+# DST change in the right hour, and tells a limit without a time (agy's) from other errors;
+# lua/codecompanion_agents/questions.lua answers a form with scripted popups: fields in natural order (question_2
+# before question_10), a non-number asked again, multi-select, "Type my own answer" landing in the
+# <key>_custom field, cancel, and every field skipped sending an empty object (not []);
+# lua/codecompanion_agents/saved_chats.lua keeps the saved chats this Neovim never reopened, writes open ones fresh,
+# drops a restored chat that was closed, and keeps a still-loading chat's entry and draft.
+# usage: tests/modules.sh
+
+set -u
+repo=$(dirname -- "$(readlink -f -- "$0")")/..
+work=$(mktemp -d "${TMPDIR:-/tmp}/ai-modules-test.XXXXXX") || exit 1
+trap 'rm -rf -- "$work"' EXIT
+
+cat >"$work/t.lua" <<'LUA'
+package.path = vim.env.LUA_DIR .. "/?.lua;" .. package.path
+local out = {}
+local function put(v) table.insert(out, tostring(v)) end
+
+-- usage limit: the minute "continue" would go out (reset + 60 s), as the chat shows it
+local limit = require("codecompanion_agents.usage_limit")
+local now = os.time({ year = 2026, month = 12, day = 9, hour = 12, min = 0, sec = 0 })
+local function at(text, t)
+  local wait = limit.reset_in(text, t or now)
+  return wait and os.date("%b %d %H:%M", (t or now) + wait + 60) or "nil"
+end
+put(at("Internal error: You've hit your 5-hour limit · resets 7pm (Asia/Manila)"))
+put(at("You've hit your 5-hour limit · resets 7:30am (Asia/Manila)")) -- past today: tomorrow
+put(at("You've hit your weekly limit · resets Dec 12, 3am (Asia/Manila)"))
+put(at("You've hit your weekly limit · resets Jan 2, 3am (Asia/Manila)")) -- next year's
+put(at("You've hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/settings/usage to purchase more credits or try again at 8:15 PM."))
+put(at("You've hit your usage limit. Upgrade to Pro or try again at Dec 10th, 2026 3:45 PM."))
+put(at("Internal error: connection reset"))
+-- DST ends Nov 1, 2026 (the test runs in America/Los_Angeles): 7pm on Nov 2 is 19:00 standard time
+put(at("You've hit your weekly limit · resets Nov 2, 7pm (America/Los_Angeles)",
+  os.time({ year = 2026, month = 10, day = 31, hour = 12, min = 0, sec = 0 })))
+put(tostring(limit.is_limit("You have exhausted your quota on this model.")) .. " "
+  .. tostring(limit.is_limit("Internal error: connection reset")))
+
+-- questions: popups answered from a script; returns what goes back to the agent and the prompts asked
+local questions = require("codecompanion_agents.questions")
+local function run(answers, schema)
+  local sent, asked = nil, {}
+  local function next_answer(prompt)
+    table.insert(asked, prompt)
+    return table.remove(answers, 1)
+  end
+  vim.ui.select = function(items, opts, cb)
+    local want = next_answer(opts.prompt)
+    for i, item in ipairs(items) do
+      if want and opts.format_item(item):find(want, 1, true) then
+        return cb(item, i)
+      end
+    end
+    cb(nil)
+  end
+  vim.ui.input = function(opts, cb)
+    cb(next_answer(opts.prompt))
+  end
+  questions.answer({
+    mode = "form",
+    message = "Please answer the following questions.",
+    requestedSchema = schema or {
+      type = "object",
+      required = { "question_2" },
+      properties = {
+        question_10 = { type = "array", title = "Pick", description = "Which ones?", items = { anyOf = { { const = "A", title = "A" }, { const = "B", title = "B" }, { const = "C", title = "C" } } } },
+        question_10_custom = { type = "string", title = "Other" },
+        question_0 = { type = "string", title = "Color", description = "Which color?", oneOf = { { const = "Red", title = "Red" }, { const = "Green", title = "Green" } } },
+        question_0_custom = { type = "string", title = "Other" },
+        question_2 = { type = "integer", description = "How many?" },
+      },
+    },
+  }, function(result) sent = result end)
+  return sent, asked
+end
+local sent, asked = run({ "Green", "three", "3", "[ ] A", "[ ] C", "Done" })
+put(table.concat(vim.tbl_map(function(p) return p:match("^(%w+)") end, asked), ","))
+put(vim.json.encode(sent))
+sent = run({ "Type my own", "Purple", "3", "Done" })
+put(vim.json.encode(sent.content))
+sent = run({})
+put(sent.action)
+sent = run({ "" }, { type = "object", properties = { note = { type = "string", description = "Anything else?" } } })
+put(sent.action .. " " .. vim.json.encode(sent.content))
+
+-- saved chats: which entries are written on quit
+local saved_chats = require("codecompanion_agents.saved_chats")
+local function ids(list)
+  return table.concat(vim.tbl_map(function(e) return e.sessionId or ("draft=" .. tostring(e.draft)) end, list), ",")
+end
+local file = {
+  { agent = "claude_code", sessionId = "mine" }, -- restored here, then closed: dropped
+  { agent = "codex", sessionId = "codex-out" }, -- never reopened (Codex logged out): kept
+  { agent = "opencode", sessionId = "other-nvim" }, -- added by another Neovim: kept
+  { agent = "opencode", sessionId = "open-here" }, -- open here: written fresh, not twice
+  { agent = "agy", sessionId = "slow", draft = "saved draft" }, -- still loading here
+}
+local kept, pending = saved_chats.merge(file, {
+  { agent = "opencode", session = "open-here", used = true, title = "T", visible = true, draft = "" },
+  { agent = "opencode", session = "empty", used = false, draft = "" }, -- unused: not saved
+  { agent = "claude_code", session = "fresh", used = false, draft = "typed" }, -- draft only
+  { agent = "agy", session = "slow-new", used = false, draft = "", restoring = true, entry = file[5] },
+}, { mine = true, ["open-here"] = true, slow = true })
+put(ids(kept) .. " " .. tostring(pending))
+put(kept[#kept].draft) -- the loading chat keeps its saved draft while nothing is typed
+put(ids((saved_chats.merge(file, {}, {})))) -- restored nothing: the whole record stays
+vim.fn.writefile(out, vim.env.OUT)
+LUA
+
+TZ=America/Los_Angeles LUA_DIR="$repo/lua" OUT="$work/out" timeout 30 nvim -l "$work/t.lua" >/dev/null 2>&1
+mapfile -t got <"$work/out" 2>/dev/null
+source "$repo/tests/lib.sh"
+sorted() { python3 -c 'import json,sys; print(json.dumps(json.loads(sys.argv[1]), sort_keys=True, separators=(",", ":")))' "${1:-null}"; }
+check "Dec 09 19:01" "${got[0]:-}" 'resets 7pm: continue at 19:01'
+check "Dec 10 07:31" "${got[1]:-}" 'resets 7:30am, already past: tomorrow'
+check "Dec 12 03:01" "${got[2]:-}" 'a reset with a date'
+check "Jan 02 03:01" "${got[3]:-}" 'a January date read in December is next year'"'"'s'
+check "Dec 09 20:16" "${got[4]:-}" 'Codex: "try again at 8:15 PM."'
+check "Dec 10 15:46" "${got[5]:-}" 'Codex: "try again at <date> 3:45 PM."'
+check "nil" "${got[6]:-}" 'another error gives no reset'
+check "Nov 02 19:01" "${got[7]:-}" 'a reset across a DST change lands on the right hour'
+check "true false" "${got[8]:-}" 'agy'"'"'s quota error is a limit, a connection error is not'
+check "Color,How,How,Pick,Pick,Pick" "${got[9]:-}" 'fields asked in natural order, a non-number asked again'
+check '{"action":"accept","content":{"question_0":"Green","question_10":["A","C"],"question_2":3}}' "$(sorted "${got[10]:-}")" 'answers sent back'
+check '{"question_0_custom":"Purple","question_10":[],"question_2":3}' "$(sorted "${got[11]:-}")" 'own answer goes to the _custom field'
+check cancel "${got[12]:-}" 'closing a popup cancels'
+check "accept {}" "${got[13]:-}" 'every field skipped: content is an empty object'
+check "codex-out,other-nvim,open-here,draft=typed,slow true" "${got[14]:-}" 'saved chats: kept, written fresh and dropped entries'
+check "saved draft" "${got[15]:-}" 'a chat still loading keeps its saved draft'
+check "mine,codex-out,other-nvim,open-here,slow" "${got[16]:-}" 'a Neovim that restored nothing keeps the whole record'
+
+[ "$fails" = 0 ] && echo "ok: ai modules"
+exit "$fails"
