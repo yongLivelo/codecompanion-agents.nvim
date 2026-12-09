@@ -1769,12 +1769,20 @@ function M.setup(opts)
     restore_chats(true)
   end, { desc = "Reopen this project's saved AI chats (or a new chat)" })
   -- Quitting doesn't close chats, so the agent never drops an unused chat's empty session
-  -- (closing a chat does); delete those on the way out.
+  -- (closing a chat does); delete those on the way out. A session still loading (a restore replaying)
+  -- already holds the real session's id but doesn't count as used yet: never delete that one.
   vim.api.nvim_create_autocmd("VimLeavePre", {
     callback = function()
       for _, chat in ipairs(open_chats()) do
         local conn = chat.acp_connection
-        if conn and conn.session_id and conn:is_ready() and not is_used(chat) and can_delete(conn) then
+        if
+          conn
+          and conn.session_id
+          and conn:is_ready()
+          and not conn._loading_session
+          and not is_used(chat)
+          and can_delete(conn)
+        then
           pcall(conn.send_rpc_request, conn, {
             method = "session/delete",
             params = { sessionId = conn.session_id },

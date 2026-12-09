@@ -7,7 +7,8 @@
 # quit and put back by <leader>ac in a fresh Neovim, also after a side chat with its own unsent
 # prompt in a Neovim that never restored (both come back), and that a :cd before quitting leaves
 # the other folder's saved chats alone, and that a chat another Neovim (which restored the same
-# folder too) saved meanwhile is kept, also when both quit at the same moment.
+# folder too) saved meanwhile is kept, also when both quit at the same moment, and that quitting
+# while a saved session still loads doesn't delete it as an unused chat's empty session.
 # Runs with tests/init.lua; needs `opencode` installed.
 # usage: tests/chats.sh
 
@@ -155,6 +156,30 @@ conn.session_id, conn._loaded_session = "ses_saved", true
 vim.api.nvim_buf_set_lines(chat.ui.input.bufnr, 0, -1, false, { "new draft" })
 vim.cmd("qa!")
 LUA
+# quitting while a saved session still loads (CodeCompanion's load_session has switched to its id)
+# must not delete that session as an unused chat's empty one
+cat >"$work/quitload.lua" <<'LUA'
+vim.notify = function() end
+vim.cmd("CodeCompanionChat adapter=opencode")
+local chat = require("codecompanion").last_chat()
+vim.wait(20000, function()
+  return chat.acp_connection and chat.acp_connection.session_id ~= nil
+end)
+local conn = chat.acp_connection
+pcall(conn.send_rpc_request, conn, { method = "session/delete", params = { sessionId = conn.session_id }, timeout = 5000 })
+local deleted = {}
+local C = require("codecompanion.acp")
+local rpc = C.send_rpc_request
+C.send_rpc_request = function(self, o)
+  if o.method == "session/delete" then table.insert(deleted, o.params.sessionId) end
+  return rpc(self, o)
+end
+conn.session_id, conn._loading_session = "ses_being_loaded", true
+vim.api.nvim_create_autocmd("VimLeavePre", { callback = function() -- runs after the plugin's
+  vim.fn.writefile({ table.concat(deleted, ",") }, vim.env.OUT)
+end })
+vim.cmd("qa!")
+LUA
 # restore here, then :cd into a folder with its own saved chats and quit: that folder's record must
 # keep its chats (this Neovim restored another folder's record, not that one)
 cat >"$work/cdquit.lua" <<'LUA'
@@ -227,9 +252,11 @@ sleep 0.3
 printf '%s\n' "$other" >"$lock_record"
 rmdir "$lock_record.lock"
 wait
+(cd "$work/reopen" && OUT="$work/out5" timeout 60 env -u TMUX nvim --headless -u "$repo/tests/init.lua" -c "luafile $work/quitload.lua" >/dev/null 2>&1)
 (cd "$work/reopen" && timeout 60 env -u TMUX nvim --headless -u "$repo/tests/init.lua" -c "luafile $work/reopen.lua" >/dev/null 2>&1)
 mapfile -t gone <"$work/out3" 2>/dev/null
 mapfile -t listfail <"$work/out4" 2>/dev/null
+mapfile -t quitload <"$work/out5" 2>/dev/null
 mapfile -t got <"$work/out" 2>/dev/null
 mapfile -t again <"$work/out2" 2>/dev/null
 source "$repo/tests/lib.sh"
@@ -255,6 +282,7 @@ check "0" "${gone[0]:-}" 'a vanished saved session gives no error'
 check "keep me" "${gone[1]:-}" 'its unsent prompt is still put back'
 check '[{"agent":"opencode","draft":"keep me","visible":true}]' "$(python3 -c 'import json,sys; print(json.dumps(json.load(open(sys.argv[1])), sort_keys=True, separators=(",", ":")))' "$gone_record" 2>/dev/null)" 'the record keeps the draft and drops the session'
 check "1" "${listfail[0]:-}" 'a failed session listing still tries the load instead of dropping the session'
+check "" "${quitload[0]-missing}" 'quitting while a saved session loads does not delete that session'
 check '[["ses_saved","new draft"]]' "$(python3 -c 'import json,sys; print(json.dumps([[e.get("sessionId"), e.get("draft")] for e in json.load(open(sys.argv[1]))], separators=(",", ":")))' "$reopen_record" 2>/dev/null)" \
   'a saved session open again in a Neovim that never restored is saved once, with its new draft'
 
