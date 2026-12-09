@@ -1422,6 +1422,26 @@ local function save_chats()
   end
 end
 
+-- Snacks keeps a toast on the row it was first drawn on and only ever moves it down, so a long-lived
+-- toast pushed down by another stays mid-screen after that one closes. Forget the row before
+-- updating toast `id` so Snacks redraws it in the highest free slot.
+local function float_up(id)
+  if not package.loaded["snacks.notifier"] then -- not loaded: Snacks isn't the notifier (or nothing shown yet)
+    return
+  end
+  for _, n in
+    ipairs(Snacks.notifier.get_history({
+      filter = function(n)
+        return n.id == id
+      end,
+    }))
+  do
+    if n.layout then
+      n.layout.top = nil
+    end
+  end
+end
+
 local function restore_chats(open_default)
   local saved = read_chats()
   local open = chats_by_session()
@@ -1440,6 +1460,7 @@ local function restore_chats(open_default)
     if failed > 0 then
       msg = msg .. ("\n%d chat(s) not restored: the agent didn't start (kept for next time)"):format(failed)
     end
+    float_up("codecompanion_restore")
     vim.notify(msg, vim.log.levels.INFO, {
       id = "codecompanion_restore",
       title = "CodeCompanion",
@@ -1536,6 +1557,7 @@ local function show_progress()
             return
           end
           frame = frame % #frames + 1
+          float_up("codecompanion_" .. data.id)
           vim.notify(name(data) .. " is working…", vim.log.levels.INFO, {
             id = "codecompanion_" .. data.id,
             title = "CodeCompanion",
