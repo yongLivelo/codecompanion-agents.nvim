@@ -13,8 +13,12 @@ local config = {
   },
   -- desktop alert while Neovim is unfocused: run as `<cmd> AGENT MESSAGE CWD`; false turns it off
   notify_cmd = "agent-notify",
-  -- set this tmux window's workmux status (working / waiting / done) when workmux is installed
-  workmux = true,
+  -- where the chat's status (working / waiting / done) goes: "workmux" sets this tmux window's
+  -- workmux status (when workmux is installed); false sends it nowhere
+  status = "workmux",
+  -- extra environment for every agent (CodeCompanion adapter env: values are strings or functions),
+  -- e.g. to silence the agents' own notification hooks, since this plugin alerts for them
+  agent_env = {},
 }
 
 local function pick_agent(on_pick)
@@ -31,9 +35,11 @@ local function pick_agent(on_pick)
 end
 
 -- Advertise form/url elicitation so agents ask their multiple-choice questions through
--- answer_elicitation() (Claude even disables AskUserQuestion without it). Wrap each ACP adapter in it.
+-- answer_elicitation() (Claude even disables AskUserQuestion without it), and add agent_env.
+-- codecompanion_opts() wraps its adapters in this; wrap your own ACP adapters in it too.
 function M.adapter(adapter)
   adapter.parameters.clientCapabilities.elicitation = { form = vim.empty_dict(), url = vim.empty_dict() }
+  adapter.env = vim.tbl_extend("force", adapter.env or {}, config.agent_env)
   return adapter
 end
 
@@ -53,12 +59,12 @@ local function open_chats()
 end
 
 -- Alerts for chats in Neovim: a desktop notification through notify_cmd while Neovim is unfocused
--- (as OpenCode's TUI does), and the workmux status of this tmux window (working / waiting / done)
--- for its sidebar and dashboard. Silence the agents' own notify and workmux hooks in their adapter env.
+-- (as OpenCode's TUI does), and the chat's status (working / waiting / done) to config.status, e.g.
+-- workmux's sidebar and dashboard. Silence the agents' own notify and status hooks in their adapter env.
 local focused, busy, registered = true, {}, false
 -- status nil only registers this window as an agent (done when the first chat opens)
 local function workmux(status)
-  if not (config.workmux and vim.env.TMUX and vim.fn.executable("workmux") == 1) then
+  if not (vim.env.TMUX and vim.fn.executable("workmux") == 1) then
     return
   end
   local cmd = status and { "workmux", "set-window-status", next(busy) and status == "done" and "working" or status }
@@ -71,6 +77,15 @@ local function workmux(status)
       vim.system(cmd)
     end
   end)
+end
+
+-- config.status names one of these; another multiplexer (herdr…) is one more function here
+local status_targets = { workmux = workmux }
+local function set_status(status)
+  local target = config.status and status_targets[config.status]
+  if target then
+    target(status)
+  end
 end
 
 -- a tmux client started over SSH (its process has an sshd ancestor)
@@ -122,7 +137,7 @@ local function on_screen()
 end
 
 local function alert(agent, message, status)
-  workmux(status)
+  set_status(status)
   if message and config.notify_cmd and vim.fn.executable(config.notify_cmd) == 1 and not on_screen() then
     vim.system({ config.notify_cmd, agent, message, vim.fn.getcwd() })
   end
@@ -441,7 +456,7 @@ local function track_chat_windows()
     pattern = { "CodeCompanionChatCreated", "CodeCompanionChatClosed" }, -- hidden chats count too
     callback = function(ev)
       if ev.match == "CodeCompanionChatCreated" then
-        workmux() -- list this window in the workmux sidebar from the first chat on
+        set_status() -- list this window (in the workmux sidebar) from the first chat on
       end
       vim.schedule(update_bars) -- a closed chat leaves the registry only after this event
     end,
@@ -1495,7 +1510,7 @@ local function chat_status()
 end
 
 -- Spinner notification while an agent works on a prompt (from <C-s> until the reply ends), plus
--- alert() for the desktop and workmux.
+-- alert() for the desktop and the status.
 local function show_progress()
   local frames = { "⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏" }
   local timers = {}
@@ -1566,6 +1581,76 @@ local function show_progress()
   })
 end
 
+-- CodeCompanion options for the four agents (the defaults lazy.lua passes; your opts merge on top):
+-- their adapters, the prompt in a split, `/` for the agent's commands and `@` for files, and the
+-- chat keymaps. The first agent in `agents` is the default.
+function M.codecompanion_opts()
+  local function extend(name, args)
+    return function()
+      return M.adapter(require("codecompanion.adapters").extend(name, args or {}))
+    end
+  end
+  return {
+    adapters = {
+      acp = {
+        opts = { show_presets = false },
+        opencode = extend("opencode"),
+        claude_code = function() -- `claude-agent-acp` reuses the `claude` login
+          local adapter = M.adapter(require("codecompanion.adapters").extend("claude_code", {}))
+          -- Claude's `/resume` hides sessions marked `sdk-*`, which the SDK sets when this is unset
+          -- ("cli" would be turned into "sdk-cli"), so any other value lists these chats there too.
+          adapter.env.CLAUDE_CODE_ENTRYPOINT = function()
+            return "nvim-acp"
+          end
+          return adapter
+        end,
+        codex = extend("codex", { defaults = { auth_method = "chat-gpt" } }), -- the `codex login` login
+        agy = function()
+          return M.adapter({
+            name = "agy",
+            formatted_name = "Antigravity",
+            type = "acp",
+            roles = { llm = "assistant", user = "user" },
+            opts = { vision = true },
+            commands = { default = { "agy", "acp" } },
+            defaults = { mcpServers = {}, timeout = 20000 },
+            parameters = {
+              protocolVersion = 1,
+              clientCapabilities = { fs = { readTextFile = true, writeTextFile = true } },
+              clientInfo = { name = "CodeCompanion.nvim", version = "1.0.0" },
+            },
+            handlers = {
+              lifecycle = {
+                setup = function()
+                  return true
+                end,
+                -- agy reuses the `agy` CLI login, so skip ACP's authenticate call
+                auth = function()
+                  return true
+                end,
+              },
+              request = { build_messages = require("codecompanion.adapters.acp.helpers").build_messages },
+            },
+          })
+        end,
+      },
+      http = { opts = { show_presets = false } },
+    },
+    -- prompt in its own split under the chat; the history above stays read-only
+    display = { chat = { window = { width = 0.6 }, input = { layout = "split" } } },
+    -- the agents load AGENTS.md/CLAUDE.md themselves; CodeCompanion's rules would paste them again
+    rules = { opts = { chat = { enabled = false } } },
+    -- `/` completes the agent's own commands, skills and MCP prompts (as in the agent TUIs);
+    -- CodeCompanion's own slash commands (/file, /buffer, /resume…) move to `\`, and its `@`
+    -- tools (unused by ACP agents) to `&`, so `@` completes files (chat_files.lua)
+    opts = { triggers = { acp_slash_commands = "/", slash_commands = "\\", tools = "&" } },
+    interactions = {
+      chat = { adapter = config.agents[1].name, keymaps = M.chat_keymaps },
+      inline = { adapter = config.agents[1].name },
+    },
+  }
+end
+
 -- Call right after require("codecompanion").setup(): hooks this plugin into CodeCompanion.
 M.patch = patch_connection
 
@@ -1620,6 +1705,12 @@ M.chat_keymaps = {
 -- Call at startup, before CodeCompanion loads: the autocmds must catch its first events.
 function M.setup(opts)
   config = vim.tbl_extend("force", config, opts or {})
+  if config.status and not status_targets[config.status] then
+    vim.notify(
+      ('codecompanion-agents: unknown status %q (use "workmux" or false)'):format(tostring(config.status)),
+      vim.log.levels.WARN
+    )
+  end
   show_progress()
   vim.api.nvim_create_autocmd({ "FocusGained", "FocusLost" }, {
     callback = function(ev)

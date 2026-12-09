@@ -2,7 +2,7 @@
 
 Extras for [CodeCompanion](https://github.com/olimorris/codecompanion.nvim) (v20) when you chat with ACP agents (OpenCode, Claude Code, Antigravity `agy`, Codex): several chats at once, one session picker for all agents, chats that survive a restart, popups for questions and permissions, and "continue" after a usage limit.
 
-Needs Neovim 0.11+, CodeCompanion `^20`, [snacks.nvim](https://github.com/folke/snacks.nvim) (pickers and toasts) and `fd`. Optional: [blink.cmp](https://github.com/saghen/blink.cmp) for `@` file completion, lualine, persistence.nvim (LazyVim's sessions), workmux.
+Needs Neovim 0.11+, CodeCompanion `^20`, [snacks.nvim](https://github.com/folke/snacks.nvim) (pickers and toasts) and `fd`. Optional: [blink.cmp](https://github.com/saghen/blink.cmp) for `@` file completion, lualine, render-markdown, persistence.nvim (LazyVim's sessions), workmux. Set up for [lazy.nvim](https://github.com/folke/lazy.nvim).
 
 ## Features
 
@@ -13,79 +13,72 @@ Needs Neovim 0.11+, CodeCompanion `^20`, [snacks.nvim](https://github.com/folke/
 - **Saved chats**: on quit (or with persistence.nvim's session), each used chat's agent, session and unsent draft go to `stdpath("state")/codecompanion-chats/<cwd>.json`. `toggle()` the first time, `:CodeCompanionRestore`, or loading the persistence session reopens them. A Neovim replaces only the entries it reopened itself, so a side chat, a `:cd` before quitting, or a second Neovim on the same folder never drops another's chats.
 - **Questions and permissions**: agent `elicitation/create` questions open as popups (wrap each adapter in `adapter()` so agents know they can ask), and permission requests offer a popup next to CodeCompanion's `g1`..`g4` keys.
 - **Usage limit**: a turn that fails on a usage limit gets "continue" a minute after the reset, unless you write in that chat first. The time is read from the error as local time (Claude's "…limit · resets 7pm" or "resets Dec 9, 3am", Codex's "…try again at 3:45 PM."); a limit that gives no time (agy's) is retried every 30 min.
-- **Alerts**: a spinner toast while an agent works; when a turn ends or needs input and Neovim is not on screen (tmux-aware, an SSH client doesn't count), it runs `notify_cmd AGENT MESSAGE CWD`; in tmux with workmux installed it sets the window's workmux status.
+- **Alerts**: a spinner toast while an agent works; when a turn ends or needs input and Neovim is not on screen (tmux-aware, an SSH client doesn't count), it runs `notify_cmd AGENT MESSAGE CWD`; with `status = "workmux"` (the default), in tmux with workmux installed, it sets the window's workmux status.
 - **Housekeeping**: an unused chat's empty session is deleted on quit and when `/resume` loads another; open buffers reload (`checktime`) when a turn finishes; `status()` is a lualine component (agent, session title, folder the agent works in).
 
 ## Install (lazy.nvim)
 
 ```lua
-return {
-  {
-    "yongLivelo/codecompanion-agents.nvim",
-    main = "codecompanion_agents",
-    lazy = false, -- its autocmds must be there before CodeCompanion's first events
-    opts = {
-      -- defaults shown
-      agents = {
-        { name = "opencode", label = "OpenCode" },
-        { name = "claude_code", label = "Claude Code" },
-        { name = "agy", label = "Antigravity (agy)" },
-        { name = "codex", label = "Codex" },
-      },
-      notify_cmd = "agent-notify", -- false: no desktop alerts
-      workmux = true,
+{ "yongLivelo/codecompanion-agents.nvim" }
+```
+
+That is the whole setup: the plugin's `lazy.lua` brings CodeCompanion (`^20`) with adapters for the four agents, the keys below, and the blink.cmp, lualine and render-markdown settings (those three only when you have them). Log in to each agent's CLI first (`opencode auth login`, `claude`, `agy`, `codex login`); Claude Code and Codex also need their ACP adapters (`claude-agent-acp`, `codex-acp`) on `PATH`.
+
+| Key | What |
+| --- | --- |
+| `<leader>ac` | toggle the chat; the first time, reopen this folder's saved chats (or a new one) |
+| `<leader>an` / `<leader>ah` | new chat / new chat with a chosen agent |
+| `<leader>aa` (visual) | add the selection to the chat |
+| `<leader>as` / `<leader>ao` | session picker: all agents' sessions / only the open chats |
+| `<leader>a1`..`<leader>a9` | show chat N |
+| `<leader>ab` / `<leader>az` / `<leader>af` | agent bar on/off / zoom / find a prompt |
+| `<leader>ap` | CodeCompanion's action palette |
+| in a chat | `<C-p>`/`<C-n>` answers or earlier prompts, `<C-^>` previous chat, `]a`/`[a` cycle, `Esc` `Esc` stop |
+| in the prompt | `/` the agent's commands and skills, `@` files and folders, `\` CodeCompanion's commands, `&` its tools |
+
+### Options
+
+```lua
+{
+  "yongLivelo/codecompanion-agents.nvim",
+  opts = {
+    -- defaults shown
+    agents = { -- what the pickers offer; the first is the default chat agent
+      { name = "opencode", label = "OpenCode" },
+      { name = "claude_code", label = "Claude Code" },
+      { name = "agy", label = "Antigravity (agy)" },
+      { name = "codex", label = "Codex" },
     },
-  },
-  {
-    "olimorris/codecompanion.nvim",
-    version = "^20",
-    dependencies = { "nvim-lua/plenary.nvim", "nvim-treesitter/nvim-treesitter", "yongLivelo/codecompanion-agents.nvim" },
-    cmd = { "CodeCompanion", "CodeCompanionChat", "CodeCompanionActions" },
-    keys = {
-      { "<leader>ac", function() require("codecompanion_agents").toggle() end, desc = "Toggle AI chat" },
-      { "<leader>ah", function() require("codecompanion_agents").new_chat_with_agent() end, desc = "New AI chat with agent…" },
-      { "<leader>as", function() require("codecompanion_agents").sessions(true) end, desc = "AI sessions" },
-      { "<leader>ao", function() require("codecompanion_agents").sessions(false) end, desc = "Open AI chats" },
-      { "<leader>ab", function() require("codecompanion_agents").toggle_bar() end, desc = "Toggle AI agent bar" },
-      { "<leader>af", function() require("codecompanion_agents").find_prompt() end, desc = "Find my prompt" },
-      { "<leader>az", function() require("codecompanion_agents").zoom() end, desc = "Zoom AI chat" },
-      -- <leader>a1..9: require("codecompanion_agents").jump(n)
-    },
-    opts = function()
-      local agents = require("codecompanion_agents")
-      return {
-        adapters = {
-          acp = {
-            opencode = function()
-              return agents.adapter(require("codecompanion.adapters").extend("opencode", {}))
-            end,
-            -- the same for claude_code, codex, agy …
-          },
-        },
-        display = { chat = { input = { layout = "split" } } }, -- the prompt in its own split
-        -- `/` completes the agent's commands, so `@` is free for files
-        opts = { triggers = { acp_slash_commands = "/", slash_commands = "\\", tools = "&" } },
-        interactions = { chat = { adapter = "opencode", keymaps = agents.chat_keymaps } },
-      }
-    end,
-    config = function(_, opts)
-      require("codecompanion").setup(opts)
-      require("codecompanion_agents").patch()
-    end,
+    notify_cmd = "agent-notify", -- run as `<cmd> AGENT MESSAGE CWD` when Neovim is unfocused; false: none
+    status = "workmux", -- where the chat's working / waiting / done status goes; false: nowhere
+    agent_env = {}, -- extra environment for every agent (strings or functions)
   },
 }
 ```
 
-`@` completion with blink.cmp:
+### Changing the defaults
+
+Add your own specs; lazy.nvim merges them over the plugin's (`opts` and `keys` merge, your values win):
 
 ```lua
-sources = {
-  providers = { ai_chat_files = { name = "Files", module = "codecompanion_agents.chat_files" } },
-  per_filetype = { codecompanion_chat_input = { inherit_defaults = true, "ai_chat_files" } },
-},
+{
+  "olimorris/codecompanion.nvim",
+  keys = { { "<leader>az", false } }, -- drop a key
+  opts = { display = { chat = { window = { width = 0.5 } } } },
+}
 ```
 
+Don't replace CodeCompanion's `config`: it calls `require("codecompanion_agents").patch()` after setup. Your own ACP adapters should go through `require("codecompanion_agents").adapter(adapter)` so the agent can ask questions as popups.
+
+lazy.nvim reads `lazy.lua` when it installs or updates the plugin. When you edit it in a local checkout, write it from a Neovim started in that folder: lazy.nvim then reads it again.
+
 Codex is offered only once `~/.codex/auth.json` exists (its ChatGPT login would otherwise open a browser).
+
+### Without lazy.nvim
+
+Call `require("codecompanion_agents").setup(opts)` at startup, then
+`require("codecompanion").setup(require("codecompanion_agents").codecompanion_opts())` and
+`require("codecompanion_agents").patch()`, and map the functions below.
 
 ## API
 
@@ -93,7 +86,8 @@ Codex is offered only once `~/.codex/auth.json` exists (its ChatGPT login would 
 | --- | --- |
 | `setup(opts)` | autocmds, `:CodeCompanionZoom`, `:CodeCompanionRestore`; call at startup |
 | `patch()` | hooks into CodeCompanion; call right after `require("codecompanion").setup()` |
-| `adapter(a)` | adds form/url elicitation to an ACP adapter (agents then ask questions as popups) |
+| `adapter(a)` | adds form/url elicitation and `agent_env` to an ACP adapter |
+| `codecompanion_opts()` | the default CodeCompanion options (four adapters, prompt split, triggers, chat keymaps) |
 | `toggle()` | toggle the chat; with none open, reopen this folder's saved chats (or a new one) |
 | `new_chat_with_agent()` | pick an agent, open a new chat |
 | `sessions(all)` | session picker: all agents' sessions (`true`) or the open chats (`false`) |

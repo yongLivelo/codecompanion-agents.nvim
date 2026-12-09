@@ -5,7 +5,8 @@
 # the request events. Checks register-agent once, "done" held back while another request still
 # runs, a desktop alert only while Neovim is unfocused, none for a cancelled turn, the working
 # toast following a tab change (zoom), and in tmux (fake `tmux` listing the clients) an alert even
-# without FocusLost when the only focused client is an SSH one or shows another window.
+# without FocusLost when the only focused client is an SSH one or shows another window. With
+# status = false nothing reaches workmux; an unknown status warns at setup.
 # Runs with tests/init.lua.
 # usage: tests/alerts.sh
 
@@ -78,13 +79,33 @@ LUA
 
 cd "$work/project" || exit 1
 WORK="$work" SSHPID="$sshpid" TMUX=/tmp/fake,1,0 TMUX_PANE=%9 PATH="$work/bin:$PATH" timeout 60 nvim --headless -u "$repo/tests/init.lua" -c "luafile $work/t.lua" >/dev/null 2>&1
+# status = false: the same events never reach workmux; an unknown status warns at setup
+for tool in workmux agent-notify; do mv "$work/$tool.log" "$work/$tool.main.log" 2>/dev/null; done
+mkdir -p "$work/off"
+cat >"$work/off.lua" <<'LUA'
+for id = 1, 2 do
+  vim.api.nvim_exec_autocmds("User", { pattern = "CodeCompanionRequestStarted", data = { id = id } })
+  vim.api.nvim_exec_autocmds("User", { pattern = "CodeCompanionRequestFinished", data = { id = id, status = "success" } })
+end
+vim.wait(500)
+local seen = {}
+for _, n in ipairs(Snacks.notifier.get_history()) do
+  table.insert(seen, n.msg)
+end
+vim.fn.writefile(seen, vim.env.WORK .. "/messages")
+vim.cmd("qa!")
+LUA
+(cd "$work/off" && WORK="$work/off" STATUS=off TMUX=/tmp/fake,1,0 TMUX_PANE=%9 PATH="$work/bin:$PATH" timeout 60 nvim --headless -u "$repo/tests/init.lua" -c "luafile $work/off.lua" >/dev/null 2>&1)
+(cd "$work/off" && WORK="$work/off" STATUS=herdr TMUX=/tmp/fake,1,0 TMUX_PANE=%9 PATH="$work/bin:$PATH" timeout 60 nvim --headless -u "$repo/tests/init.lua" -c "luafile $work/off.lua" >/dev/null 2>&1)
 source "$repo/tests/lib.sh"
 check "register-agent|set-window-status working|set-window-status working|set-window-status working|set-window-status done|set-window-status working|set-window-status done|set-window-status working|set-window-status done|set-window-status working|set-window-status done|set-window-status working|set-window-status done|set-window-status working" \
-  "$(paste -sd'|' "$work/workmux.log" 2>/dev/null)" 'workmux: registered once, "done" only when no request runs'
+  "$(paste -sd'|' "$work/workmux.main.log" 2>/dev/null)" 'workmux: registered once, "done" only when no request runs'
 check "OpenCode Turn finished $work/project|SSH Turn finished $work/project|Elsewhere Turn finished $work/project" \
-  "$(paste -sd'|' "$work/agent-notify.log" 2>/dev/null)" \
+  "$(paste -sd'|' "$work/agent-notify.main.log" 2>/dev/null)" \
   'alerts: unfocused (not when cancelled), and in tmux when only an SSH client or another window has focus'
 check "true" "$(cat "$work/toast" 2>/dev/null)" 'the working toast shows in a new tab (zoom)'
+check "no" "$(present "$work/workmux.log")" 'status = false (and an unknown one): nothing reaches workmux'
+check "yes" "$(grep -q 'unknown status "herdr"' "$work/off/messages" 2>/dev/null && echo yes || echo no)" 'an unknown status warns at setup'
 
 [ "$fails" = 0 ] && echo "ok: codecompanion alerts"
 exit "$fails"
