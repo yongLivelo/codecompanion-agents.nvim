@@ -4,18 +4,77 @@
 -- init.lua routes the request here; tests/modules.sh drives it with scripted popups.
 local M = {}
 
+-- vim.ui popups draw the prompt as a one-line title cut at the popup's width: while one is open,
+-- show a long question in full, wrapped, in a float at the bottom of the screen
+local function long(text)
+  return vim.api.nvim_strwidth(text) > 50 or text:find("\n") ~= nil
+end
+
+-- the popup's title: a long question's start (the float shows all of it)
+local function title(text)
+  if not long(text) then
+    return text
+  end
+  local short = vim.fn.strcharpart(text:match("[^\n]*"), 0, 45)
+  while vim.api.nvim_strwidth(short) > 45 do
+    short = vim.fn.strcharpart(short, 0, vim.fn.strchars(short) - 1)
+  end
+  return short .. "…"
+end
+
+-- opens the float for a long question; returns its closer
+local function show_question(text)
+  if not long(text) then
+    return function() end
+  end
+  local width = math.max(math.min(100, vim.o.columns - 4), 1)
+  local buf = vim.api.nvim_create_buf(false, true)
+  vim.api.nvim_buf_set_lines(buf, 0, -1, false, vim.split(text, "\n"))
+  vim.bo[buf].bufhidden = "wipe"
+  local win = vim.api.nvim_open_win(buf, false, {
+    relative = "editor",
+    anchor = "SW",
+    row = vim.o.lines - 2, -- above the statusline and command line
+    col = math.floor((vim.o.columns - width - 2) / 2),
+    width = width,
+    height = 1,
+    style = "minimal",
+    border = "rounded",
+    title = " Question ",
+    title_pos = "center",
+    focusable = false,
+    zindex = 200, -- above pickers, so an extra-long question still reads in full
+    noautocmd = true,
+  })
+  vim.wo[win].wrap, vim.wo[win].linebreak = true, true
+  local rows = vim.api.nvim_win_text_height(win, {}).all
+  vim.api.nvim_win_set_height(win, math.max(math.min(rows, vim.o.lines - 4), 1))
+  return function()
+    pcall(vim.api.nvim_win_close, win, true)
+  end
+end
+
+-- shows `question` now; the returned popup callback closes it before running on_choice
+local function with_question(question, on_choice)
+  local close = show_question(question)
+  return function(...)
+    close()
+    return on_choice(...)
+  end
+end
+
 -- params: the request's params; reply(result) gets what to send back to the agent
 function M.answer(params, reply)
   if params.mode == "url" then
     return vim.ui.select(
       { "Open " .. tostring(params.url), "Cancel" },
-      { prompt = params.message or "Agent" },
-      function(_, i)
+      { prompt = title(params.message or "Agent") },
+      with_question(params.message or "", function(_, i)
         if i == 1 then
           vim.ui.open(params.url)
         end
         reply({ action = i == 1 and "accept" or "cancel" })
-      end
+      end)
     )
   end
 
@@ -39,17 +98,20 @@ function M.answer(params, reply)
 
   local content, index = vim.empty_dict(), 0 -- {} would go out as [] when every field is skipped
   local ask
-  local function own_answer(key, value, on_done)
-    vim.ui.input({ prompt = "Your answer: " }, function(text)
-      if text and text ~= "" then
-        local custom = props[key .. "_custom"] and key .. "_custom"
-        content[custom or key] = text
-        if value ~= nil and custom then
-          content[key] = value
+  local function own_answer(key, value, question, on_done)
+    vim.ui.input(
+      { prompt = "Your answer: " },
+      with_question(question, function(text)
+        if text and text ~= "" then
+          local custom = props[key .. "_custom"] and key .. "_custom"
+          content[custom or key] = text
+          if value ~= nil and custom then
+            content[key] = value
+          end
         end
-      end
-      on_done()
-    end)
+        on_done()
+      end)
+    )
   end
   ask = function()
     index = index + 1
@@ -74,19 +136,22 @@ function M.answer(params, reply)
     local custom = props[key .. "_custom"] ~= nil
 
     if #options == 0 then -- free text or number
-      return vim.ui.input({ prompt = prompt .. " " }, function(text)
-        if text == nil then
-          return reply({ action = "cancel" })
-        end
-        local numeric = prop.type == "number" or prop.type == "integer"
-        local value = numeric and tonumber(text) or (not numeric and text) or nil
-        if text ~= "" and value ~= nil then
-          content[key] = value
-        elseif text ~= "" or required[key] then
-          index = index - 1 -- not a number, or required and empty: ask again
-        end
-        ask()
-      end)
+      return vim.ui.input(
+        { prompt = title(prompt) .. " " },
+        with_question(prompt, function(text)
+          if text == nil then
+            return reply({ action = "cancel" })
+          end
+          local numeric = prop.type == "number" or prop.type == "integer"
+          local value = numeric and tonumber(text) or (not numeric and text) or nil
+          if text ~= "" and value ~= nil then
+            content[key] = value
+          elseif text ~= "" or required[key] then
+            index = index - 1 -- not a number, or required and empty: ask again
+          end
+          ask()
+        end)
+      )
     end
 
     local function label(o)
@@ -97,16 +162,20 @@ function M.answer(params, reply)
       if custom then
         table.insert(items, { own = true, label = "✎ Type my own answer" })
       end
-      return vim.ui.select(items, { prompt = prompt, format_item = label }, function(choice)
-        if not choice then
-          return reply({ action = "cancel" })
-        end
-        if choice.own then
-          return own_answer(key, nil, ask)
-        end
-        content[key] = choice.value
-        ask()
-      end)
+      return vim.ui.select(
+        items,
+        { prompt = title(prompt), format_item = label },
+        with_question(prompt, function(choice)
+          if not choice then
+            return reply({ action = "cancel" })
+          end
+          if choice.own then
+            return own_answer(key, nil, prompt, ask)
+          end
+          content[key] = choice.value
+          ask()
+        end)
+      )
     end
 
     local picked = {}
@@ -119,26 +188,30 @@ function M.answer(params, reply)
         table.insert(items, { own = true, label = "✎ Type my own answer" })
       end
       table.insert(items, { done = true, label = "✔ Done" })
-      vim.ui.select(items, { prompt = prompt .. " (pick several, then Done)", format_item = label }, function(choice)
-        if not choice then
-          return reply({ action = "cancel" })
-        end
-        if choice.option then
-          picked[choice.option] = not picked[choice.option] or nil
-          return pick()
-        end
-        local values = {}
-        for _, o in ipairs(options) do
-          if picked[o] then
-            table.insert(values, o.value)
+      vim.ui.select(
+        items,
+        { prompt = title(prompt) .. " (pick several, then Done)", format_item = label },
+        with_question(prompt, function(choice)
+          if not choice then
+            return reply({ action = "cancel" })
           end
-        end
-        content[key] = values
-        if choice.own then
-          return own_answer(key, values, ask)
-        end
-        ask()
-      end)
+          if choice.option then
+            picked[choice.option] = not picked[choice.option] or nil
+            return pick()
+          end
+          local values = {}
+          for _, o in ipairs(options) do
+            if picked[o] then
+              table.insert(values, o.value)
+            end
+          end
+          content[key] = values
+          if choice.own then
+            return own_answer(key, values, prompt, ask)
+          end
+          ask()
+        end)
+      )
     end
     pick()
   end
