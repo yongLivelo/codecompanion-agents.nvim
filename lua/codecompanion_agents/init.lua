@@ -808,20 +808,24 @@ local function load_into(chat, session, opts, on_done)
       -- session_list returns {} both for "none" and for a failed or timed-out request; only a
       -- listing that worked proves the session is gone (a failed load would pop an agent error).
       -- When the listing fails, try the load: the patched load_session fails safely.
-      local works = conn:send_rpc_request({
-        method = "session/list",
-        params = { cwd = vim.fn.getcwd() },
-        timeout = conn.adapter_modified.defaults.timeout or 20000, -- as session_list itself
-      })
-      if works then
-        -- that answer is the first page; list the rest only when there is more (codex-acp sends
-        -- null for none), all of it: a saved chat can be older than the newest 500
-        local more = type(works.nextCursor) == "string"
-        local listed = more and raw_session_list(conn, { max_sessions = math.huge }) or works.sessions or {}
-        ok = vim.iter(listed):any(function(s)
-          return s.sessionId == session.sessionId
-        end)
-        unsure = false
+      -- every page (a saved chat can be older than the newest 500; codex-acp sends null for no more):
+      -- a page that fails leaves the listing unsure, as a first page that fails does
+      local cursor, found, complete = nil, false, false
+      repeat
+        local page = conn:send_rpc_request({
+          method = "session/list",
+          params = { cwd = vim.fn.getcwd(), cursor = cursor },
+          timeout = conn.adapter_modified.defaults.timeout or 20000, -- as session_list itself
+        })
+        found = found
+          or vim.iter(page and page.sessions or {}):any(function(s)
+            return s.sessionId == session.sessionId
+          end)
+        cursor = page and type(page.nextCursor) == "string" and page.nextCursor or nil
+        complete = page ~= nil and not cursor
+      until found or not cursor
+      if found or complete then
+        ok, unsure = found, false
       end
     end
     local updates = {}
@@ -1598,6 +1602,16 @@ local function restore_chats(open_default)
             if why then -- keep _restoring: the record must survive an agent that didn't start or load it
               failed = failed + (why == "no_start" and 1 or 0)
               unloaded = unloaded + (why == "unsure" and 1 or 0)
+              -- closing that chat must not drop it either: no longer reopened here, the entry is kept
+              vim.api.nvim_create_autocmd("User", {
+                pattern = "CodeCompanionChatClosed",
+                callback = function(ev)
+                  if ev.data and ev.data.bufnr == chat.bufnr then
+                    restoring[key] = nil
+                    return true
+                  end
+                end,
+              })
             else
               chat._restoring = nil
               gone = gone + (ok and 0 or 1)

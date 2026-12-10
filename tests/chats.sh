@@ -14,7 +14,8 @@
 # and that a hidden saved chat without a title (its agent never named it) restores without an error,
 # and that an agent dying while a saved session is looked up or replayed ends the restore toast and
 # keeps the saved chat for next time, and that a prompt sent in a restoring chat before its agent
-# session exists is refused too.
+# session exists is refused too, that a later listing page that fails keeps the saved chat instead of
+# calling it gone, and that closing the empty chat of an agent that didn't start keeps it too.
 # Runs with tests/init.lua; needs `opencode` installed.
 # usage: tests/chats.sh
 
@@ -120,7 +121,7 @@ end
 vim.cmd("CodeCompanionRestore")
 vim.wait(20000, function()
   local chat = package.loaded["codecompanion"] and require("codecompanion").last_chat()
-  return chat and chat.ui.input:get_prompt() ~= "" and not chat._restoring
+  return chat and chat.ui.input:get_prompt() ~= "" and (vim.env.FAIL_PAGE or not chat._restoring)
 end)
 local chat = require("codecompanion").last_chat()
 vim.fn.writefile({ tostring(#errors), chat and chat.ui.input:get_prompt() or "" }, vim.env.OUT)
@@ -248,6 +249,10 @@ end
 vim.cmd("CodeCompanionRestore")
 vim.wait(15000, function() return msgs[#msgs] and msgs[#msgs]:find("^Restored") ~= nil end)
 vim.fn.writefile({ vim.v.errmsg, msgs[#msgs] or "" }, vim.env.OUT)
+if vim.env.CLOSE then -- you close the empty chat the agent didn't start in
+  require("codecompanion").last_chat():close()
+  vim.wait(3000, function() return #require("codecompanion.interactions.chat").buf_get_chat() == 0 end)
+end
 vim.cmd("qa!")
 LUA
 # the agent dies (crash, OOM) while the saved session is looked up or replayed: CodeCompanion resumes
@@ -280,6 +285,10 @@ end
 vim.cmd("CodeCompanionRestore")
 vim.wait(15000, function() return msgs[#msgs] and msgs[#msgs]:find("^Restored") ~= nil end)
 vim.fn.writefile({ vim.v.errmsg, msgs[#msgs] or "" }, vim.env.OUT)
+if vim.env.CLOSE then -- you close the empty chat the agent didn't start in
+  require("codecompanion").last_chat():close()
+  vim.wait(3000, function() return #require("codecompanion.interactions.chat").buf_get_chat() == 0 end)
+end
 vim.cmd("qa!")
 LUA
 # a saved session open again (as from <leader>as) in a Neovim that never restored is saved once, with
@@ -401,6 +410,9 @@ for at in session/list session/load closing; do
   (cd "$work/crash" && KILL_AT=$at OUT="$work/out9${at#session/}" timeout 60 env -u TMUX nvim --headless -u "$repo/tests/init.lua" -c "luafile $work/crash.lua" >/dev/null 2>&1)
   cp "$crash_record" "$work/out9${at#session/}.record"
 done
+echo '[{"agent":"opencode","sessionId":"ses_crash","title":"Crash","visible":true}]' >"$crash_record"
+(cd "$work/crash" && KILL_AT=session/list CLOSE=1 OUT="$work/out9close" timeout 60 env -u TMUX nvim --headless -u "$repo/tests/init.lua" -c "luafile $work/crash.lua" >/dev/null 2>&1)
+cp "$crash_record" "$work/out9close.record"
 (cd "$work/gone" && OUT="$work/out4" timeout 60 env -u TMUX nvim --headless -u "$repo/tests/init.lua" -c "luafile $work/listfail.lua" >/dev/null 2>&1)
 cp "$gone_record" "$work/out4.record"
 # a saved-chats file that doesn't parse (cut off, edited by hand): quitting with a chat open keeps a copy
@@ -418,6 +430,7 @@ C.send_rpc_request = function(self, o)
   if o.method ~= "session/list" or not self.chat then return rpc(self, o) end
   lists = lists + 1
   local page = tonumber((o.params.cursor or "p0"):sub(2))
+  if page == tonumber(vim.env.FAIL_PAGE or "") then return nil end -- a later page times out
   local sessions = {}
   for i = 1, 100 do
     table.insert(sessions, { sessionId = ("ses_old%d_%d"):format(page, i), cwd = o.params.cwd })
@@ -431,13 +444,16 @@ C.load_session = function(...) loads = loads + 1; return load(...) end
 vim.cmd("CodeCompanionRestore")
 vim.wait(20000, function()
   local chat = require("codecompanion").last_chat()
-  return chat and chat.ui.input:get_prompt() ~= "" and not chat._restoring
+  return chat and chat.ui.input:get_prompt() ~= "" and (vim.env.FAIL_PAGE or not chat._restoring)
 end)
 vim.fn.writefile({ tostring(loads), tostring(lists) }, vim.env.OUT)
 vim.cmd("qa!")
 LUA
 echo '[{"agent":"opencode","sessionId":"ses_doesnotexist","title":"Gone","visible":true,"draft":"keep me"}]' >"$gone_record"
 (cd "$work/gone" && OUT="$work/out10" timeout 60 env -u TMUX nvim --headless -u "$repo/tests/init.lua" -c "luafile $work/paged.lua" >/dev/null 2>&1)
+echo '[{"agent":"opencode","sessionId":"ses_doesnotexist","title":"Gone","visible":true,"draft":"keep me"}]' >"$gone_record"
+(cd "$work/gone" && FAIL_PAGE=3 OUT="$work/out12" timeout 60 env -u TMUX nvim --headless -u "$repo/tests/init.lua" -c "luafile $work/paged.lua" >/dev/null 2>&1)
+cp "$gone_record" "$work/out12.record"
 (cd "$work/twin" && RECORD="$twin_record" timeout 60 env -u TMUX nvim --headless -u "$repo/tests/init.lua" -c "luafile $work/twin.lua" >/dev/null 2>&1)
 # the other Neovim is saving: it holds the lock and has read the record (before this one quits)
 mkdir "$lock_record.lock"
@@ -523,6 +539,16 @@ case $(cat "$broken_record" 2>/dev/null) in
 *) check yes no 'and the new record is written' ;;
 esac
 check "1" "${paged[0]:-}" 'a saved session past the newest 500 is still found and loaded'
+mapfile -t pagefail <"$work/out12" 2>/dev/null
+check "1" "${pagefail[0]:-}" 'a later listing page that fails still tries the load instead of calling the session gone'
+case $(cat "$work/out12.record" 2>/dev/null) in
+*'"ses_doesnotexist"'*) check yes yes 'and the saved chat is kept for next time' ;;
+*) check yes no 'and the saved chat is kept for next time' ;;
+esac
+case $(cat "$work/out9close.record" 2>/dev/null) in
+*'"ses_crash"'*) check yes yes 'closing the chat whose agent did not start keeps the saved chat for next time' ;;
+*) check yes no 'closing the chat whose agent did not start keeps the saved chat for next time' ;;
+esac
 check "" "${quitload[0]-missing}" 'quitting while a saved session loads does not delete that session'
 check '[["ses_saved","new draft"]]' "$(python3 -c 'import json,sys; print(json.dumps([[e.get("sessionId"), e.get("draft")] for e in json.load(open(sys.argv[1]))], separators=(",", ":")))' "$reopen_record" 2>/dev/null)" \
   'a saved session open again in a Neovim that never restored is saved once, with its new draft'
