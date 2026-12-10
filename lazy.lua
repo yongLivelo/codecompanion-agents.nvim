@@ -110,10 +110,11 @@ return {
     -- agent, session and the folder the agent works in, for the chat in this tab
     "nvim-lualine/lualine.nvim",
     optional = true,
-    opts = function(_, opts)
-      if not (opts.sections and opts.sections.lualine_x) then
-        return
-      end
+    -- config, not opts: lazy.nvim reads this file before LazyVim's specs, whose lualine opts
+    -- build a fresh table, so a component added in opts here would be dropped
+    config = function(_, opts)
+      opts.sections = opts.sections or {}
+      opts.sections.lualine_x = opts.sections.lualine_x or {}
       table.insert(opts.sections.lualine_x, 1, {
         function()
           return agents().status()
@@ -122,6 +123,7 @@ return {
           return package.loaded["codecompanion_agents"] ~= nil and agents().status() ~= ""
         end,
       })
+      require("lualine").setup(opts)
     end,
   },
   {
