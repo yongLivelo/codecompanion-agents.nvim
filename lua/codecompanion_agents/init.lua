@@ -1235,6 +1235,7 @@ local function attach_folders(chat, message)
         ".git",
         "--max-results",
         tostring(FOLDER_MAX_FILES + 1),
+        "--", -- a folder named -notes/ is a path, not an option
         ".",
         dir,
       }, { text = true })
