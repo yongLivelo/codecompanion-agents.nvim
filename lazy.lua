@@ -114,7 +114,8 @@ return {
     -- build a fresh table, so a component added in opts here would be dropped
     config = function(_, opts)
       opts.sections = opts.sections or {}
-      opts.sections.lualine_x = opts.sections.lualine_x or {}
+      -- lualine replaces a section it is given, so start from its default, not an empty one
+      opts.sections.lualine_x = opts.sections.lualine_x or require("lualine").get_config().sections.lualine_x
       table.insert(opts.sections.lualine_x, 1, {
         function()
           return agents().status()

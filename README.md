@@ -14,7 +14,7 @@ Needs Neovim 0.11+, CodeCompanion `^20`, [snacks.nvim](https://github.com/folke/
 - **Questions and permissions**: agent `elicitation/create` questions open as popups (wrap each adapter in `adapter()` so agents know they can ask), and permission requests offer a popup next to CodeCompanion's `g1`..`g4` keys.
 - **Usage limit**: a turn that fails on a usage limit gets "continue" a minute after the reset, unless you write in that chat first. The time is read from the error as local time (Claude's "…limit · resets 7pm" or "resets Dec 9, 3am", Codex's "…try again at 3:45 PM."); a limit that gives no time (agy's) is retried every 30 min.
 - **Alerts**: a spinner toast while an agent works; when a turn ends or needs input and Neovim is not on screen (tmux-aware, an SSH client doesn't count), it runs `notify_cmd AGENT MESSAGE CWD`; with `status = "workmux"` (the default), in tmux with workmux installed, it sets the window's workmux status; the agents then get a `workmux` first on their `PATH` that mutes their own workmux hooks' status calls (as `workmux setup` writes them), so they don't fight it.
-- **Housekeeping**: an unused chat's empty session is deleted on quit and when `/resume` loads another; open buffers reload (`checktime`) when a turn finishes; `status()` is a lualine component (agent, session title, folder the agent works in).
+- **Housekeeping**: an unused chat's empty session is deleted on quit and when `/resume` loads another; open buffers reload (`checktime`) when a turn finishes; `status()` is a lualine component (agent, session title, `●` while it works, folder the agent works in; empty in a tab without a chat).
 
 ## Install (lazy.nvim)
 

@@ -307,15 +307,19 @@ local function show_chat(chat)
   registry.get(chat.bufnr).open()
 end
 
--- The chat shown in this tab, else the last one used
-local function current_chat()
+-- The chat shown in this tab
+local function tab_chat()
   local tab = vim.api.nvim_get_current_tabpage()
   for _, chat in ipairs(open_chats()) do
     if chat.ui:is_visible() and vim.api.nvim_win_get_tabpage(chat.ui.winnr) == tab then
       return chat
     end
   end
-  return package.loaded["codecompanion"] and require("codecompanion").last_chat() or nil
+end
+
+-- The chat shown in this tab, else the last one used
+local function current_chat()
+  return tab_chat() or (package.loaded["codecompanion"] and require("codecompanion").last_chat() or nil)
 end
 
 -- Open chats, numbered like the agent bar (oldest first)
@@ -1662,16 +1666,18 @@ local function restore_chats(open_default)
   end
 end
 
--- Lualine: agent, session and working folder of the chat in this tab (or the last chat),
--- e.g. "󰚩 Claude Code · Fix the parser  󰉋 ~/dotfiles"
+-- Lualine: agent, session and working folder of the chat shown in this tab (nothing in a tab
+-- without one: another tab's chat there reads as this tab's), ● while it works,
+-- e.g. "󰚩 Claude Code · Fix the parser ●  󰉋 ~/dotfiles"
 local function chat_status()
-  local chat = current_chat()
+  local chat = tab_chat()
   if not chat then
     return ""
   end
   local cwd = chat.acp_connection and chat.acp_connection._cwd
   local dir = cwd and ("  󰉋 %s"):format(vim.fn.fnamemodify(cwd, ":~")) or ""
-  return ("󰚩 %s · %s%s"):format(chat.adapter.formatted_name, chat.title or "new session", dir)
+  local working = (chat.current_request or chat._turn_in_progress) and " ●" or ""
+  return ("󰚩 %s · %s%s%s"):format(chat.adapter.formatted_name, chat.title or "new session", working, dir)
 end
 
 -- Spinner notification while an agent works on a prompt (from <C-s> until the reply ends), plus
@@ -1839,7 +1845,7 @@ M.toggle_bar = toggle_bar
 M.find_prompt = find_prompt
 M.zoom = zoom_chat
 M.jump = jump_to_chat
--- lualine component: agent, session and working folder of the chat in this tab
+-- lualine component: agent, session, ● while working and folder of the chat shown in this tab
 M.status = chat_status
 
 -- For CodeCompanion's interactions.chat.keymaps: Esc Esc stops the agent, <C-p>/<C-n> walk the
