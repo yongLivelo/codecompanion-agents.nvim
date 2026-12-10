@@ -872,6 +872,8 @@ local function open_session(item, opts, on_done)
     return item.chat
   end
   local chat = chat_for(item.agent.name, listers[item.agent.name])
+  -- a prompt sent before the load starts would go to the empty session the load then deletes
+  chat._loading = true
   if opts.show ~= false then
     show_chat(chat)
   end
@@ -925,6 +927,7 @@ local function open_session(item, opts, on_done)
   vim.defer_fn(function()
     if waiting then
       waiting = false
+      chat._loading = nil
       if on_done then
         on_done(false, "no_start")
       end

@@ -13,7 +13,8 @@
 # and that text typed in a restoring chat's prompt survives typing on while its history is drawn,
 # and that a hidden saved chat without a title (its agent never named it) restores without an error,
 # and that an agent dying while a saved session is looked up or replayed ends the restore toast and
-# keeps the saved chat for next time.
+# keeps the saved chat for next time, and that a prompt sent in a restoring chat before its agent
+# session exists is refused too.
 # Runs with tests/init.lua; needs `opencode` installed.
 # usage: tests/chats.sh
 
@@ -212,6 +213,20 @@ local sent = vim.tbl_contains(vim.api.nvim_buf_get_lines(chat().bufnr, 0, -1, fa
 vim.fn.writefile({ tostring(drawing), (chat().ui.input:get_prompt():gsub("\n", "|")), tostring(sent) }, vim.env.OUT)
 vim.cmd("qa!")
 LUA
+# a prompt sent in a restoring chat before its agent has even made its session: it would go to the
+# empty session the load then deletes; refused like one sent while the history draws
+cat >"$work/presession.lua" <<'LUA'
+vim.notify = function() end
+vim.cmd("CodeCompanionRestore")
+local chat = require("codecompanion").last_chat()
+local before = chat.acp_connection and chat.acp_connection.session_id or "none"
+chat.ui.input:add_prompt("too early")
+chat:submit()
+vim.wait(15000, function() return not chat._restoring end)
+local sent = vim.iter(chat.messages or {}):any(function(m) return m.role == "user" end)
+vim.fn.writefile({ before, chat.ui.input:get_prompt(), tostring(sent) }, vim.env.OUT)
+vim.cmd("qa!")
+LUA
 # a hidden saved chat without a title (its agent never sent one) restores: no error, the toast finishes
 cat >"$work/notitle.lua" <<'LUA'
 local msgs = {}
@@ -378,6 +393,8 @@ for at in session/list session/load; do
 done
 (cd "$work/gone" && OUT="$work/out7" timeout 60 env -u TMUX nvim --headless -u "$repo/tests/init.lua" -c "luafile $work/typed.lua" >/dev/null 2>&1)
 echo '[{"agent":"opencode","sessionId":"ses_doesnotexist","title":"Gone","visible":true,"draft":"keep me"}]' >"$gone_record"
+(cd "$work/gone" && OUT="$work/out11" timeout 60 env -u TMUX nvim --headless -u "$repo/tests/init.lua" -c "luafile $work/presession.lua" >/dev/null 2>&1)
+echo '[{"agent":"opencode","sessionId":"ses_doesnotexist","title":"Gone","visible":true,"draft":"keep me"}]' >"$gone_record"
 (cd "$work/notitle" && OUT="$work/out8" timeout 60 env -u TMUX nvim --headless -u "$repo/tests/init.lua" -c "luafile $work/notitle.lua" >/dev/null 2>&1)
 for at in session/list session/load closing; do
   echo '[{"agent":"opencode","sessionId":"ses_crash","title":"Crash","visible":true}]' >"$crash_record"
@@ -440,6 +457,7 @@ mapfile -t quitload <"$work/out5" 2>/dev/null
 mapfile -t closelist <"$work/out6list" 2>/dev/null
 mapfile -t closeload <"$work/out6load" 2>/dev/null
 mapfile -t typed <"$work/out7" 2>/dev/null
+mapfile -t presession <"$work/out11" 2>/dev/null
 mapfile -t notitle <"$work/out8" 2>/dev/null
 mapfile -t crashlist <"$work/out9list" 2>/dev/null
 mapfile -t crashload <"$work/out9load" 2>/dev/null
@@ -475,6 +493,8 @@ check "Restored 0 AI chat(s)" "${closeload[1]:-}" 'and the restore toast finishe
 check "true" "${typed[0]:-}" 'a long restored history is drawn in slices'
 check "early|late" "${typed[1]:-}" 'text typed before it is drawn survives typing on while it draws'
 check "false" "${typed[2]:-}" 'a prompt sent while it draws is not put inside the history'
+check "none|too early|false" "${presession[0]:-}|${presession[1]:-}|${presession[2]:-}" \
+  'a prompt sent before the restoring chat has a session is refused and stays in the prompt'
 check "" "${notitle[0]-missing}" 'a hidden saved chat without a title restores without an error'
 check "Restored 1 AI chat(s)" "${notitle[1]:-}" 'and the restore toast finishes'
 crashed="Restored 0 AI chat(s)|1 chat(s) not restored: the agent didn't start (kept for next time)"
