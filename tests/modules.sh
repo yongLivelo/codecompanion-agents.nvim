@@ -6,7 +6,8 @@
 # DST change in the right hour, and tells a limit without a time (agy's) from other errors;
 # lua/codecompanion_agents/questions.lua answers a form with scripted popups: fields in natural order (question_2
 # before question_10), a non-number asked again, multi-select, "Type my own answer" landing in the
-# <key>_custom field, cancel, and every field skipped sending an empty object (not []);
+# <key>_custom field, cancel, every field skipped sending an empty object (not []), and JSON nulls
+# in the form read as absent;
 # lua/codecompanion_agents/saved_chats.lua keeps the saved chats this Neovim never reopened, writes open ones fresh,
 # drops a restored chat that was closed, and keeps a still-loading chat's entry and draft;
 # lua/codecompanion_agents/init.lua's setup, called twice, doesn't double its autocmds.
@@ -131,6 +132,13 @@ put(#vim.api.nvim_get_autocmds({}) - once)
 -- adapter() on your own ACP adapter that sets no clientCapabilities
 local made, adapter = pcall(agents.adapter, { name = "mine", type = "acp", parameters = {} })
 put(made and tostring(adapter.parameters.clientCapabilities.elicitation ~= nil) or tostring(adapter))
+-- JSON null anywhere in a form (a field's title and description, `required`, an option's title): asked, no error
+vim.ui.select = function(items, _, cb) cb(items[1], 1) end
+sent = nil
+ok, err = pcall(questions.answer, vim.json.decode([[{"mode":"form","message":"Q","requestedSchema":{"type":"object",
+  "required":null,"properties":{"c":{"type":"string","title":null,"description":null,"oneOf":[{"const":"A","title":null}]}}}}]]),
+  function(result) sent = result end)
+put(ok and vim.json.encode(sent and sent.content) or tostring(err))
 vim.fn.writefile(out, vim.env.OUT)
 LUA
 
@@ -159,6 +167,7 @@ check "mine,codex-out,other-nvim,open-here,slow" "${got[17]:-}" 'a Neovim that r
 check "nostart,new" "${got[18]:-}" 'a prompt sent in a restored chat whose agent did not start keeps the saved session too'
 check "0" "${got[19]:-}" 'a second setup adds no autocmds'
 check "true" "${got[20]:-}" 'adapter() on an adapter without clientCapabilities adds elicitation'
+check '{"c":"A"}' "${got[21]:-}" 'JSON null for a title, description or required list in a question form is read as absent'
 
 [ "$fails" = 0 ] && echo "ok: ai modules"
 exit "$fails"

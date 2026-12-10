@@ -63,9 +63,24 @@ local function with_question(question, on_choice)
   end
 end
 
+-- JSON null (vim.NIL) anywhere in the request (a description, `required`…) reads as absent
+local function drop_nulls(value)
+  if type(value) == "table" then
+    for k, v in pairs(value) do
+      if v == vim.NIL then
+        value[k] = nil
+      else
+        drop_nulls(v)
+      end
+    end
+  end
+  return value
+end
+
 -- params: the request's params; reply(result) gets what to send back to the agent
 function M.answer(params, reply)
-  if type(params.message) ~= "string" then -- absent, or JSON null (vim.NIL)
+  params = type(params) == "table" and drop_nulls(params) or {}
+  if type(params.message) ~= "string" then -- absent, or not text
     params.message = nil
   end
   if params.mode == "url" then
