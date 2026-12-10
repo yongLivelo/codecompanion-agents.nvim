@@ -11,7 +11,9 @@
 # while a saved session still loads doesn't delete it as an unused chat's empty session, and that
 # closing a chat while its saved session still loads gives no error and the restore toast finishes,
 # and that text typed in a restoring chat's prompt survives typing on while its history is drawn,
-# and that a hidden saved chat without a title (its agent never named it) restores without an error.
+# and that a hidden saved chat without a title (its agent never named it) restores without an error,
+# and that an agent dying while a saved session is looked up or replayed ends the restore toast and
+# keeps the saved chat for next time.
 # Runs with tests/init.lua; needs `opencode` installed.
 # usage: tests/chats.sh
 
@@ -231,6 +233,33 @@ vim.wait(15000, function() return msgs[#msgs] and msgs[#msgs]:find("^Restored") 
 vim.fn.writefile({ vim.v.errmsg, msgs[#msgs] or "" }, vim.env.OUT)
 vim.cmd("qa!")
 LUA
+# the agent dies (crash, OOM) while the saved session is looked up or replayed: CodeCompanion resumes
+# the waiting request with nothing, and a request written to the dead agent then waits forever
+cat >"$work/crash.lua" <<'LUA'
+local msgs = {}
+vim.notify = function(msg, level, o)
+  if o and o.id == "codecompanion_restore" then table.insert(msgs, (msg:gsub("\n", "|"))) end
+end
+vim.v.errmsg = ""
+require("codecompanion")
+local C = require("codecompanion.acp")
+local rpc = C.send_rpc_request
+local killed = false
+C.send_rpc_request = function(self, o)
+  if o.method == vim.env.KILL_AT and not killed and self.chat then
+    killed = true
+    -- an agent that can delete sessions (as Claude Code): the failed load then deletes the empty one
+    self._agent_info.agentCapabilities.sessionCapabilities = { delete = {} }
+    self._state.handle:kill(9)
+  end
+  if o.method == "session/list" and vim.env.KILL_AT == "session/load" then return nil end -- so the load is tried
+  return rpc(self, o)
+end
+vim.cmd("CodeCompanionRestore")
+vim.wait(15000, function() return msgs[#msgs] and msgs[#msgs]:find("^Restored") ~= nil end)
+vim.fn.writefile({ vim.v.errmsg, msgs[#msgs] or "" }, vim.env.OUT)
+vim.cmd("qa!")
+LUA
 # a saved session open again (as from <leader>as) in a Neovim that never restored is saved once, with
 # its new draft, not kept twice with the old one
 cat >"$work/reopen.lua" <<'LUA'
@@ -311,7 +340,7 @@ vim.api.nvim_buf_set_lines(chat.ui.input.bufnr, 0, -1, false, { "changed draft" 
 vim.fn.writefile({}, vim.env.QUITTING)
 vim.cmd("qa!")
 LUA
-mkdir -p "$work/notitle" "$work/gone" "$work/reopen" "$work/sub" "$work/twin" "$work/lock" "$work/state/nvim/codecompanion-chats"
+mkdir -p "$work/crash" "$work/notitle" "$work/gone" "$work/reopen" "$work/sub" "$work/twin" "$work/lock" "$work/state/nvim/codecompanion-chats"
 sub_record="$work/state/nvim/codecompanion-chats/$(printf %s "$work/sub" | tr '/' '%').json"
 echo '[{"agent":"opencode","visible":true,"draft":"sub draft"}]' >"$sub_record"
 twin_record="$work/state/nvim/codecompanion-chats/$(printf %s "$work/twin" | tr '/' '%').json"
@@ -322,6 +351,7 @@ lock_record="$work/state/nvim/codecompanion-chats/$(printf %s "$work/lock" | tr 
 echo '[{"agent":"opencode","visible":true,"draft":"lock draft"}]' >"$lock_record"
 notitle_record="$work/state/nvim/codecompanion-chats/$(printf %s "$work/notitle" | tr '/' '%').json"
 echo '[{"agent":"opencode","sessionId":"ses_untitled","visible":false}]' >"$notitle_record"
+crash_record="$work/state/nvim/codecompanion-chats/$(printf %s "$work/crash" | tr '/' '%').json"
 reopen_record="$work/state/nvim/codecompanion-chats/$(printf %s "$work/reopen" | tr '/' '%').json"
 echo '[{"agent":"opencode","sessionId":"ses_saved","title":"Saved","visible":true,"draft":"old draft"}]' >"$reopen_record"
 
@@ -341,6 +371,11 @@ done
 (cd "$work/gone" && OUT="$work/out7" timeout 60 env -u TMUX nvim --headless -u "$repo/tests/init.lua" -c "luafile $work/typed.lua" >/dev/null 2>&1)
 echo '[{"agent":"opencode","sessionId":"ses_doesnotexist","title":"Gone","visible":true,"draft":"keep me"}]' >"$gone_record"
 (cd "$work/notitle" && OUT="$work/out8" timeout 60 env -u TMUX nvim --headless -u "$repo/tests/init.lua" -c "luafile $work/notitle.lua" >/dev/null 2>&1)
+for at in session/list session/load; do
+  echo '[{"agent":"opencode","sessionId":"ses_crash","title":"Crash","visible":true}]' >"$crash_record"
+  (cd "$work/crash" && KILL_AT=$at OUT="$work/out9${at#session/}" timeout 60 env -u TMUX nvim --headless -u "$repo/tests/init.lua" -c "luafile $work/crash.lua" >/dev/null 2>&1)
+  cp "$crash_record" "$work/out9${at#session/}.record"
+done
 (cd "$work/gone" && OUT="$work/out4" timeout 60 env -u TMUX nvim --headless -u "$repo/tests/init.lua" -c "luafile $work/listfail.lua" >/dev/null 2>&1)
 (cd "$work/twin" && RECORD="$twin_record" timeout 60 env -u TMUX nvim --headless -u "$repo/tests/init.lua" -c "luafile $work/twin.lua" >/dev/null 2>&1)
 # the other Neovim is saving: it holds the lock and has read the record (before this one quits)
@@ -361,6 +396,8 @@ mapfile -t closelist <"$work/out6list" 2>/dev/null
 mapfile -t closeload <"$work/out6load" 2>/dev/null
 mapfile -t typed <"$work/out7" 2>/dev/null
 mapfile -t notitle <"$work/out8" 2>/dev/null
+mapfile -t crashlist <"$work/out9list" 2>/dev/null
+mapfile -t crashload <"$work/out9load" 2>/dev/null
 mapfile -t got <"$work/out" 2>/dev/null
 mapfile -t again <"$work/out2" 2>/dev/null
 source "$repo/tests/lib.sh"
@@ -393,6 +430,17 @@ check "true" "${typed[0]:-}" 'a long restored history is drawn in slices'
 check "early|late" "${typed[1]:-}" 'text typed before it is drawn survives typing on while it draws'
 check "" "${notitle[0]-missing}" 'a hidden saved chat without a title restores without an error'
 check "Restored 1 AI chat(s)" "${notitle[1]:-}" 'and the restore toast finishes'
+crashed="Restored 0 AI chat(s)|1 chat(s) not restored: the agent didn't start (kept for next time)"
+check "" "${crashlist[0]-missing}" 'the agent dying while a saved session is looked up gives no error'
+check "$crashed" "${crashlist[1]:-}" 'and the restore toast finishes instead of waiting forever'
+check "" "${crashload[0]-missing}" 'the agent dying while a saved session replays gives no error'
+check "$crashed" "${crashload[1]:-}" 'and the restore toast finishes, not calling the session gone'
+for at in list load; do
+  case $(cat "$work/out9$at.record" 2>/dev/null) in
+  *'"ses_crash"'*) check yes yes "the agent dying during the $at keeps the saved chat for next time" ;;
+  *) check yes no "the agent dying during the $at keeps the saved chat for next time" ;;
+  esac
+done
 check "1" "${listfail[0]:-}" 'a failed session listing still tries the load instead of dropping the session'
 check "" "${quitload[0]-missing}" 'quitting while a saved session loads does not delete that session'
 check '[["ses_saved","new draft"]]' "$(python3 -c 'import json,sys; print(json.dumps([[e.get("sessionId"), e.get("draft")] for e in json.load(open(sys.argv[1]))], separators=(",", ":")))' "$reopen_record" 2>/dev/null)" \

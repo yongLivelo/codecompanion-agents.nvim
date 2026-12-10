@@ -793,7 +793,8 @@ local function load_into(chat, session, opts, on_done)
     end
     local updates = {}
     -- closed during the listing: its agent is going away, and a load would only fail with an error
-    ok = ok and chat_by_bufnr(chat.bufnr) ~= nil
+    -- (as when the agent died meanwhile)
+    ok = ok and chat_by_bufnr(chat.bufnr) ~= nil and conn:is_ready()
     if ok then
       ok = conn:load_session(session.sessionId, {
         on_session_update = function(update, o)
@@ -814,7 +815,8 @@ local function load_into(chat, session, opts, on_done)
         end
       end
       if on_done then
-        on_done(ok)
+        -- the agent died meanwhile: not a session that is gone (the saved chat is kept for next time)
+        on_done(ok, not ok and not (conn and conn:is_ready()) and "no_start" or nil)
       end
     end)
   end)()
@@ -1242,6 +1244,17 @@ end
 -- before the first message) loads another session, delete the chat's empty one, so resuming just switches.
 local function patch_connection()
   local Connection = require("codecompanion.acp")
+  -- CodeCompanion keeps a dead agent's process handle and resumes requests waiting on it with nil
+  -- before it marks the connection down; a request then written to it is never answered (session/load
+  -- has no timeout), so the load or listing waiting on it never ends: refuse it
+  local send_rpc_request = Connection.send_rpc_request
+  function Connection:send_rpc_request(opts)
+    local handle = self._state.handle
+    if handle and handle.is_closing and handle:is_closing() then
+      return nil
+    end
+    return send_rpc_request(self, opts)
+  end
   local session_list = Connection.session_list
   Connection._raw_session_list = session_list
   function Connection:session_list(opts)
