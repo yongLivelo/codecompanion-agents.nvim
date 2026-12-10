@@ -72,7 +72,7 @@ Don't replace CodeCompanion's `config`: it calls `require("codecompanion_agents"
 
 lazy.nvim reads `lazy.lua` when it installs or updates the plugin. When you edit it in a local checkout, write it from a Neovim started in that folder: lazy.nvim then reads it again.
 
-Codex is offered only once `~/.codex/auth.json` exists (its ChatGPT login would otherwise open a browser).
+Codex is offered only once `auth.json` exists in `$CODEX_HOME` (default `~/.codex`; its ChatGPT login would otherwise open a browser).
 
 ### Without lazy.nvim
 

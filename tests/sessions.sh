@@ -6,7 +6,7 @@
 # <C-d> on a new chat (no prompt sent, so no saved session) deletes it after the Yes/No popup.
 # <leader>as with two saved sessions picked at once while an empty chat is open: each opens in a
 # chat of its own and both survive (sharing that chat made the agent delete the first), and the
-# picker shows their time in local time (agents send UTC).
+# picker shows their time in local time (agents send UTC). Codex logged in under $CODEX_HOME is listed.
 # Runs with tests/init.lua; needs `opencode` installed.
 # usage: tests/sessions.sh
 
@@ -133,6 +133,31 @@ table.insert(result, ("%s %d open %s"):format(tostring(picked), #require("codeco
 vim.fn.writefile(result, vim.env.OUT)
 vim.cmd("qa!")
 LUA
+# Codex logged in under $CODEX_HOME (no ~/.codex): its sessions are listed (agent stubbed, not started)
+cat >"$work/codexhome.lua" <<'LUA'
+local C = require("codecompanion.acp")
+C.is_ready = function() return true end
+C.connect_and_authenticate = function(self)
+  self.adapter_modified = { defaults = {} }
+  return self
+end
+C.send_rpc_request = function(_, o)
+  if o.method == "session/list" then
+    return { sessions = { { sessionId = "ses_codex", cwd = o.params.cwd, title = "Codex chat" } } }
+  end
+end
+local home = vim.fn.tempname()
+vim.fn.mkdir(home .. "/codex", "p")
+vim.fn.writefile({ "{}" }, home .. "/codex/auth.json")
+vim.env.HOME, vim.env.CODEX_HOME = home, home .. "/codex"
+require("codecompanion_agents").setup({ agents = { { name = "codex", label = "Codex" } } })
+require("codecompanion_agents").sessions(true)
+local p
+vim.wait(8000, function() p = Snacks.picker.get()[1]; return p ~= nil and #p:items() > 0 end)
+vim.fn.writefile({ p and p:items()[1].text or "no picker" }, vim.env.OUT)
+vim.fn.delete(home, "rf")
+vim.cmd("qa!")
+LUA
 cd "$work/project" || exit 1
 # raw ACP to opencode in this folder: acp <method> [params JSON...], one request each; prints replies
 acp() {
@@ -155,8 +180,10 @@ S1=${ids[0]:-} S2=${ids[1]:-}
 export S1 S2
 XDG_STATE_HOME="$work/state" OUT="$work/out" timeout 60 env -u TMUX nvim --headless -u "$repo/tests/init.lua" -c "luafile $work/t.lua" >/dev/null 2>&1
 XDG_STATE_HOME="$work/state" OUT="$work/outnull" timeout 60 env -u TMUX nvim --headless -u "$repo/tests/init.lua" -c "luafile $work/nulls.lua" >/dev/null 2>&1
+XDG_STATE_HOME="$work/state" OUT="$work/outcodex" timeout 60 env -u TMUX nvim --headless -u "$repo/tests/init.lua" -c "luafile $work/codexhome.lua" >/dev/null 2>&1
 mapfile -t got <"$work/out" 2>/dev/null
 mapfile -t nulls <"$work/outnull" 2>/dev/null
+mapfile -t codex <"$work/outcodex" 2>/dev/null
 source "$repo/tests/lib.sh"
 check "open OpenCode new session  | open OpenCode new session " "${got[0]:-}" '<leader>ao lists both open chats'
 check "1 open; open OpenCode new session " "${got[1]:-}" '<C-x> closes the selected chat and the list is rebuilt'
@@ -167,6 +194,7 @@ check " OpenCode ses_null " "${nulls[0]:-}" 'a session with a null title and tim
 check "" "${nulls[1]-missing}" 'and gives no error, nor does an agents entry with no adapter'
 check "fast" "${nulls[2]:-}" 'the picker does not wait out the 5 s for that agent'
 check "true 0 open " "${nulls[3]:-}" 'picking a new chat closed since the picker opened opens nothing, no error'
+check " Codex Codex chat " "${codex[0]:-}" 'Codex logged in under $CODEX_HOME is listed'
 # every session made in this throwaway folder goes
 mapfile -t left < <(acp session/list "$here" | grep -o '"sessionId":"[^"]*"' | cut -d'"' -f4 | sort -u)
 if [ "${#left[@]}" -gt 0 ]; then

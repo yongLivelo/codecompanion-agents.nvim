@@ -177,7 +177,8 @@ end
 
 -- Codex is listed once logged in; its ChatGPT auth would otherwise start a browser login
 local function agent_available(name)
-  return name ~= "codex" or vim.uv.fs_stat(vim.fn.expand("~/.codex/auth.json")) ~= nil
+  local codex_home = vim.env.CODEX_HOME or vim.fn.expand("~/.codex") -- where Codex keeps its login
+  return name ~= "codex" or vim.uv.fs_stat(codex_home .. "/auth.json") ~= nil
 end
 
 -- the agent's own list, before patch_connection() filters it
