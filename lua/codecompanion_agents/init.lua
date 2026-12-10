@@ -581,7 +581,7 @@ local function find_prompt()
     preview = "file",
     confirm = function(picker, item)
       picker:close()
-      if item then
+      if item and chat_by_bufnr(chat.bufnr) then -- the chat may have closed since the picker opened
         show_chat(chat)
         vim.api.nvim_win_set_cursor(chat.ui.winnr, item.pos)
         vim.cmd("normal! zt")
@@ -1030,10 +1030,14 @@ local function session_picker(all)
               return a.name == item.agent
             end)
             local chat = item.bufnr and chat_by_bufnr(item.bufnr)
-            open_session(
-              { agent = agent, chat = chat, session = { sessionId = item.sessionId, title = item.title } },
-              { show = i == 1 }
-            )
+            -- an open chat closed since the picker opened: reopen its session, if it has one and its
+            -- agent is one of `agents` (a new chat's session went with it)
+            if chat or (agent and item.sessionId) then
+              open_session(
+                { agent = agent, chat = chat, session = { sessionId = item.sessionId, title = item.title } },
+                { show = i == 1 }
+              )
+            end
           end
         end)
       end,

@@ -57,6 +57,16 @@ chat._recall_index, chat._recalled = nil, nil
 vim.v.errmsg = ""
 key("<C-p>")
 table.insert(out, text() .. ";" .. vim.v.errmsg)
+-- the chat closed while its prompt picker is open: picking a prompt then gives no error
+require("codecompanion_agents").find_prompt()
+local p
+vim.wait(3000, function() p = Snacks.picker.get()[1]; return p ~= nil and #p:items() > 0 end)
+chat:close()
+vim.wait(300)
+vim.v.errmsg = ""
+local picked, err = pcall(p.action, p, "confirm")
+vim.wait(100)
+table.insert(out, tostring(picked) .. ";" .. vim.v.errmsg .. (picked and "" or tostring(err)))
 vim.fn.writefile(out, vim.env.OUT)
 vim.cmd("qa!")
 LUA
@@ -75,6 +85,7 @@ check "" "${got[4]-x}" '<C-n> past the newest clears the prompt'
 check "my draft" "${got[5]:-}" 'a typed draft is never replaced'
 check "answer,answer,answer" "${got[6]:-}" 'in the history <C-p>/<C-n> land on answer headers, not ## headings inside answers'
 check "second question;" "${got[7]:-}" 'a prompt that was only --- is skipped, no error'
+check "true;" "${got[8]:-}" 'picking a prompt after its chat closed gives no error'
 
 [ "$fails" = 0 ] && echo "ok: codecompanion prompts"
 exit "$fails"

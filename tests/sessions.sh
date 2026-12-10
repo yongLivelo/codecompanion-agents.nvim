@@ -116,7 +116,21 @@ vim.api.nvim_feedkeys(vim.keycode(" as"), "mx", false)
 local p
 vim.wait(10000, function() p = Snacks.picker.get()[1]; return p ~= nil and #p:items() > 0 end)
 local text = p and p:items()[1].text or "no picker"
-vim.fn.writefile({ text, vim.v.errmsg, (vim.uv.now() - start) < 4000 and "fast" or "waited" }, vim.env.OUT)
+local result = { text, vim.v.errmsg, (vim.uv.now() - start) < 4000 and "fast" or "waited" }
+-- a new chat closed while <leader>ao lists it: picking it opens nothing (its session went with it)
+if p then p:close() end
+vim.cmd("CodeCompanionChat adapter=opencode")
+local chat = require("codecompanion").last_chat()
+vim.cmd("wincmd t")
+vim.api.nvim_feedkeys(vim.keycode(" ao"), "mx", false)
+vim.wait(3000, function() p = Snacks.picker.get()[1]; return p ~= nil and #p:items() > 0 end)
+chat:close()
+vim.wait(300)
+vim.v.errmsg = ""
+local picked = pcall(p.action, p, "confirm")
+vim.wait(1000)
+table.insert(result, ("%s %d open %s"):format(tostring(picked), #require("codecompanion.interactions.chat").buf_get_chat(), vim.v.errmsg))
+vim.fn.writefile(result, vim.env.OUT)
 vim.cmd("qa!")
 LUA
 cd "$work/project" || exit 1
@@ -152,6 +166,7 @@ check "2 loaded; local; yes yes" "${got[4]:-}" '<leader>as opens two picked sess
 check " OpenCode ses_null " "${nulls[0]:-}" 'a session with a null title and time lists under its id'
 check "" "${nulls[1]-missing}" 'and gives no error, nor does an agents entry with no adapter'
 check "fast" "${nulls[2]:-}" 'the picker does not wait out the 5 s for that agent'
+check "true 0 open " "${nulls[3]:-}" 'picking a new chat closed since the picker opened opens nothing, no error'
 # every session made in this throwaway folder goes
 mapfile -t left < <(acp session/list "$here" | grep -o '"sessionId":"[^"]*"' | cut -d'"' -f4 | sort -u)
 if [ "${#left[@]}" -gt 0 ]; then
