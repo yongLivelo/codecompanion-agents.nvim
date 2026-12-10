@@ -802,6 +802,7 @@ local function load_into(chat, session, opts, on_done)
   require("codecompanion.utils.async").sync(function()
     local conn = chat.acp_connection
     local ok = conn and conn:is_ready() and true or false
+    local unsure = true -- no listing worked: a failed load can't tell a gone session from a passing failure
     if ok and opts.verify then
       -- session_list returns {} both for "none" and for a failed or timed-out request; only a
       -- listing that worked proves the session is gone (a failed load would pop an agent error).
@@ -819,6 +820,7 @@ local function load_into(chat, session, opts, on_done)
         ok = vim.iter(listed):any(function(s)
           return s.sessionId == session.sessionId
         end)
+        unsure = false
       end
     end
     local updates = {}
@@ -845,8 +847,9 @@ local function load_into(chat, session, opts, on_done)
         end
       end
       if on_done then
-        -- the agent died meanwhile: not a session that is gone (the saved chat is kept for next time)
-        on_done(ok, not ok and not alive(conn) and "no_start" or nil)
+        -- the agent died meanwhile ("no_start"), or the load failed with no listing to show the session
+        -- is gone ("unsure"): not a session that is gone (the saved chat is kept for next time)
+        on_done(ok, not ok and (not alive(conn) and "no_start" or unsure and "unsure") or nil)
       end
     end)
   end)()
@@ -1372,6 +1375,10 @@ local function patch_connection()
   end
   local submit = Chat.submit
   function Chat:submit(...)
+    -- the history still loads or draws: the prompt would land inside it; it stays in the input
+    if self._loading or self._drawing then
+      return vim.notify("Wait until the chat's history is shown, then send", vim.log.levels.WARN)
+    end
     self._limit_wait = nil -- you wrote in the chat: no automatic "continue"
     return submit(self, ...)
   end
@@ -1421,11 +1428,16 @@ local function chats_file()
   return vim.fn.stdpath("state") .. "/codecompanion-chats/" .. vim.fn.getcwd():gsub("[/\\:]", "%%") .. ".json"
 end
 
+-- the saved entries, and whether the file is there but unreadable (cut off, edited by hand)
 local function read_chats()
+  local file = chats_file()
   local ok, saved = pcall(function()
-    return vim.json.decode(table.concat(vim.fn.readfile(chats_file()), ""))
+    return vim.json.decode(table.concat(vim.fn.readfile(file), ""))
   end)
-  return ok and type(saved) == "table" and saved or {}
+  if ok and type(saved) == "table" then
+    return saved
+  end
+  return {}, vim.uv.fs_stat(file) ~= nil
 end
 
 -- the saved entries this Neovim reopened (or is reopening), by restore_key
@@ -1476,12 +1488,16 @@ local function save_chats()
       entry = chat._restore_entry,
     })
   end
-  local saved, pending = require("codecompanion_agents.saved_chats").merge(read_chats(), chats, restoring)
+  local old, broken = read_chats()
+  local saved, pending = require("codecompanion_agents.saved_chats").merge(old, chats, restoring)
   -- nothing to save: forget the record only if this Neovim reopened it (and the restore finished);
   -- a throwaway chat in a Neovim that never restored leaves the previous record alone
   if #saved > 0 or (restored and not pending) then
     -- write aside, then rename: a write cut off (full disk, crash) must not leave a broken record
     local tmp = ("%s.tmp.%d"):format(file, vim.fn.getpid())
+    if broken then -- its chats can't be merged in: keep the file aside rather than overwrite them
+      vim.uv.fs_copyfile(file, file .. ".bak")
+    end
     if vim.fn.writefile({ vim.json.encode(saved) }, tmp) == 0 and vim.uv.fs_rename(tmp, file) then
       tmp = nil
     end
@@ -1521,14 +1537,20 @@ local function float_up(id)
 end
 
 local function restore_chats(open_default)
-  local saved = read_chats()
+  local saved, broken = read_chats()
+  if broken then
+    vim.notify(
+      ("Can't read the saved AI chats in %s (a copy is kept as .bak before it is replaced)"):format(chats_file()),
+      vim.log.levels.WARN
+    )
+  end
   local open = chats_by_session()
   -- sessions first, so a draft-only chat (a new chat with an unsent prompt) can't be taken to load one
   table.sort(saved, function(a, b)
     return a.sessionId ~= nil and b.sessionId == nil
   end)
   -- a toast while the sessions load (in the background: Neovim stays usable)
-  local loading, restored, gone, failed = 0, 0, 0, 0
+  local loading, restored, gone, failed, unloaded = 0, 0, 0, 0, 0
   local function progress()
     local done = loading == 0
     local msg = done and ("Restored %d AI chat(s)"):format(restored) or ("Restoring %d AI chat(s)…"):format(loading)
@@ -1537,6 +1559,9 @@ local function restore_chats(open_default)
     end
     if failed > 0 then
       msg = msg .. ("\n%d chat(s) not restored: the agent didn't start (kept for next time)"):format(failed)
+    end
+    if unloaded > 0 then
+      msg = msg .. ("\n%d chat(s) not restored: the agent couldn't load them (kept for next time)"):format(unloaded)
     end
     float_up("codecompanion_restore")
     vim.notify(msg, vim.log.levels.INFO, {
@@ -1566,8 +1591,9 @@ local function restore_chats(open_default)
               return progress()
             end
             restored = restored + (ok and 1 or 0)
-            if why == "no_start" then
-              failed = failed + 1 -- keep _restoring: the record must survive an agent that didn't start
+            if why then -- keep _restoring: the record must survive an agent that didn't start or load it
+              failed = failed + (why == "no_start" and 1 or 0)
+              unloaded = unloaded + (why == "unsure" and 1 or 0)
             else
               chat._restoring = nil
               gone = gone + (ok and 0 or 1)

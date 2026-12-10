@@ -125,10 +125,13 @@ local chat = require("codecompanion").last_chat()
 vim.fn.writefile({ tostring(#errors), chat and chat.ui.input:get_prompt() or "" }, vim.env.OUT)
 vim.cmd("qa!")
 LUA
-# a session listing that fails (timeout) proves nothing: the saved session is still loaded, not
-# skipped as gone
+# a session listing that fails (timeout) proves nothing: the saved session is still loaded, and when
+# that load fails too, kept for next time rather than dropped as gone
 cat >"$work/listfail.lua" <<'LUA'
-local loads = 0
+local loads, msgs = 0, {}
+vim.notify = function(msg, level, o)
+  if o and o.id == "codecompanion_restore" then table.insert(msgs, (msg:gsub("\n", "|"))) end
+end
 require("codecompanion")
 local C = require("codecompanion.acp")
 local rpc, load = C.send_rpc_request, C.load_session
@@ -138,11 +141,8 @@ C.send_rpc_request = function(self, o)
 end
 C.load_session = function(...) loads = loads + 1; return load(...) end
 vim.cmd("CodeCompanionRestore")
-vim.wait(20000, function()
-  local chat = require("codecompanion").last_chat()
-  return chat and chat.ui.input:get_prompt() ~= "" and not chat._restoring
-end)
-vim.fn.writefile({ tostring(loads) }, vim.env.OUT)
+vim.wait(20000, function() return msgs[#msgs] and msgs[#msgs]:find("^Restored") ~= nil end)
+vim.fn.writefile({ tostring(loads), msgs[#msgs] or "" }, vim.env.OUT)
 vim.cmd("qa!")
 LUA
 # closing a chat while its saved session still loads: no error, and the restore toast still says done.
@@ -206,8 +206,10 @@ vim.wait(20000, function() return chat() and chat()._loading end, 1)
 vim.api.nvim_buf_set_lines(chat().ui.input.bufnr, 0, -1, false, { "early" })
 local drawing = vim.wait(20000, function() return chat()._drawing ~= nil end, 1)
 vim.api.nvim_buf_set_lines(chat().ui.input.bufnr, -1, -1, false, { "late" })
+chat():submit() -- sent mid-draw, it would land inside the history still being drawn: refused
 vim.wait(20000, function() return chat()._drawing == nil end)
-vim.fn.writefile({ tostring(drawing), (chat().ui.input:get_prompt():gsub("\n", "|")) }, vim.env.OUT)
+local sent = vim.tbl_contains(vim.api.nvim_buf_get_lines(chat().bufnr, 0, -1, false), "late")
+vim.fn.writefile({ tostring(drawing), (chat().ui.input:get_prompt():gsub("\n", "|")), tostring(sent) }, vim.env.OUT)
 vim.cmd("qa!")
 LUA
 # a hidden saved chat without a title (its agent never sent one) restores: no error, the toast finishes
@@ -368,6 +370,7 @@ timeout 60 env -u TMUX nvim --headless -u "$repo/tests/init.lua" -c "luafile $wo
 OUT="$work/out2" timeout 60 env -u TMUX nvim --headless -u "$repo/tests/init.lua" -c "luafile $work/restore.lua" >/dev/null 2>&1
 SUB="$work/sub" timeout 60 env -u TMUX nvim --headless -u "$repo/tests/init.lua" -c "luafile $work/cdquit.lua" >/dev/null 2>&1
 (cd "$work/gone" && OUT="$work/out3" timeout 60 env -u TMUX nvim --headless -u "$repo/tests/init.lua" -c "luafile $work/vanished.lua" >/dev/null 2>&1)
+cp "$gone_record" "$work/out3.record"
 echo '[{"agent":"opencode","sessionId":"ses_doesnotexist","title":"Gone","visible":true,"draft":"keep me"}]' >"$gone_record"
 for at in session/list session/load; do
   (cd "$work/gone" && CLOSE_AT=$at OUT="$work/out6${at#session/}" timeout 60 env -u TMUX nvim --headless -u "$repo/tests/init.lua" -c "luafile $work/closemid.lua" >/dev/null 2>&1)
@@ -382,6 +385,12 @@ for at in session/list session/load closing; do
   cp "$crash_record" "$work/out9${at#session/}.record"
 done
 (cd "$work/gone" && OUT="$work/out4" timeout 60 env -u TMUX nvim --headless -u "$repo/tests/init.lua" -c "luafile $work/listfail.lua" >/dev/null 2>&1)
+cp "$gone_record" "$work/out4.record"
+# a saved-chats file that doesn't parse (cut off, edited by hand): quitting with a chat open keeps a copy
+mkdir -p "$work/broken"
+broken_record="$work/state/nvim/codecompanion-chats/$(printf %s "$work/broken" | tr '/' '%').json"
+echo '[{"agent":"opencode","sessionId":"ses_' >"$broken_record"
+(cd "$work/broken" && timeout 60 env -u TMUX nvim --headless -u "$repo/tests/init.lua" -c "luafile $work/throwaway.lua" >/dev/null 2>&1)
 # a saved session older than the agent's newest 500 for the folder: listed on a later page
 cat >"$work/paged.lua" <<'LUA'
 local loads, lists = 0, 0
@@ -458,13 +467,14 @@ esac
 
 check "0" "${gone[0]:-}" 'a vanished saved session gives no error'
 check "keep me" "${gone[1]:-}" 'its unsent prompt is still put back'
-check '[{"agent":"opencode","draft":"keep me","visible":true}]' "$(python3 -c 'import json,sys; print(json.dumps(json.load(open(sys.argv[1])), sort_keys=True, separators=(",", ":")))' "$gone_record" 2>/dev/null)" 'the record keeps the draft and drops the session'
+check '[{"agent":"opencode","draft":"keep me","visible":true}]' "$(python3 -c 'import json,sys; print(json.dumps(json.load(open(sys.argv[1])), sort_keys=True, separators=(",", ":")))' "$work/out3.record" 2>/dev/null)" 'the record keeps the draft and drops the session'
 check "" "${closelist[0]-missing}" 'closing a chat while its saved session is looked up gives no error'
 check "Restored 0 AI chat(s)" "${closelist[1]:-}" 'and the restore toast still finishes'
 check "" "${closeload[0]-missing}" 'closing a chat while its saved session replays gives no error'
 check "Restored 0 AI chat(s)" "${closeload[1]:-}" 'and the restore toast finishes although the load never returns'
 check "true" "${typed[0]:-}" 'a long restored history is drawn in slices'
 check "early|late" "${typed[1]:-}" 'text typed before it is drawn survives typing on while it draws'
+check "false" "${typed[2]:-}" 'a prompt sent while it draws is not put inside the history'
 check "" "${notitle[0]-missing}" 'a hidden saved chat without a title restores without an error'
 check "Restored 1 AI chat(s)" "${notitle[1]:-}" 'and the restore toast finishes'
 crashed="Restored 0 AI chat(s)|1 chat(s) not restored: the agent didn't start (kept for next time)"
@@ -480,6 +490,18 @@ for at in list load closing; do
   esac
 done
 check "1" "${listfail[0]:-}" 'a failed session listing still tries the load instead of dropping the session'
+check "Restored 0 AI chat(s)|1 chat(s) not restored: the agent couldn't load them (kept for next time)" "${listfail[1]:-}" \
+  'a failed listing and load: the toast says the chat is kept, not gone'
+case $(cat "$work/out4.record" 2>/dev/null) in
+*'"ses_doesnotexist"'*) check yes yes 'a failed listing and load keep the saved chat for next time' ;;
+*) check yes no 'a failed listing and load keep the saved chat for next time' ;;
+esac
+check '[{"agent":"opencode","sessionId":"ses_' "$(cat "$broken_record.bak" 2>/dev/null)" \
+  'a saved-chats file that does not parse is kept as .bak before it is replaced'
+case $(cat "$broken_record" 2>/dev/null) in
+*'"side question"'*) check yes yes 'and the new record is written' ;;
+*) check yes no 'and the new record is written' ;;
+esac
 check "1" "${paged[0]:-}" 'a saved session past the newest 500 is still found and loaded'
 check "" "${quitload[0]-missing}" 'quitting while a saved session loads does not delete that session'
 check '[["ses_saved","new draft"]]' "$(python3 -c 'import json,sys; print(json.dumps([[e.get("sessionId"), e.get("draft")] for e in json.load(open(sys.argv[1]))], separators=(",", ":")))' "$reopen_record" 2>/dev/null)" \
