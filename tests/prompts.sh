@@ -48,6 +48,15 @@ for _, k in ipairs({ "<C-p>", "<C-p>", "<C-n>" }) do
   table.insert(jumps, vim.fn.getline("."):match("^## CodeCompanion") and "answer" or vim.fn.getline("."))
 end
 table.insert(out, table.concat(jumps, ","))
+-- a prompt that is only "---" (a horizontal rule) recalls nothing instead of an error
+say({ "---" })
+chat:add_buf_message({ role = "llm", content = "answer three" })
+vim.api.nvim_set_current_win(input.winnr)
+vim.api.nvim_buf_set_lines(input.bufnr, 0, -1, false, {})
+chat._recall_index, chat._recalled = nil, nil
+vim.v.errmsg = ""
+key("<C-p>")
+table.insert(out, text() .. ";" .. vim.v.errmsg)
 vim.fn.writefile(out, vim.env.OUT)
 vim.cmd("qa!")
 LUA
@@ -65,6 +74,7 @@ check "second question" "${got[3]:-}" '<C-n> moves back to the newer prompt'
 check "" "${got[4]-x}" '<C-n> past the newest clears the prompt'
 check "my draft" "${got[5]:-}" 'a typed draft is never replaced'
 check "answer,answer,answer" "${got[6]:-}" 'in the history <C-p>/<C-n> land on answer headers, not ## headings inside answers'
+check "second question;" "${got[7]:-}" 'a prompt that was only --- is skipped, no error'
 
 [ "$fails" = 0 ] && echo "ok: codecompanion prompts"
 exit "$fails"

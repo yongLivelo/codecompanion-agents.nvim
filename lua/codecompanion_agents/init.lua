@@ -546,7 +546,7 @@ local function user_prompts(chat)
       while #body > 0 and (body[#body] == "" or body[#body] == "---") do
         table.remove(body)
       end
-      if first then
+      if first and #body > 0 then -- a prompt that was only "---" has nothing to recall
         table.insert(prompts, { line = first, lines = body })
       end
     else
