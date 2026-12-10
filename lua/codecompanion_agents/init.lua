@@ -769,6 +769,13 @@ render_loaded = function(chat)
   set_draft(chat, typed)
 end
 
+-- Neovim closes a dead agent's process handle at once, but CodeCompanion marks the connection down
+-- only once its output pipes close too: a closed handle already means the agent is gone
+local function alive(conn)
+  local handle = conn and conn._state.handle
+  return conn ~= nil and conn:is_ready() and not (handle and handle.is_closing and handle:is_closing())
+end
+
 local function load_into(chat, session, opts, on_done)
   chat._loading = true
   require("codecompanion.utils.async").sync(function()
@@ -816,7 +823,7 @@ local function load_into(chat, session, opts, on_done)
       end
       if on_done then
         -- the agent died meanwhile: not a session that is gone (the saved chat is kept for next time)
-        on_done(ok, not ok and not (conn and conn:is_ready()) and "no_start" or nil)
+        on_done(ok, not ok and not alive(conn) and "no_start" or nil)
       end
     end)
   end)()

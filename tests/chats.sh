@@ -246,13 +246,18 @@ local C = require("codecompanion.acp")
 local rpc = C.send_rpc_request
 local killed = false
 C.send_rpc_request = function(self, o)
-  if o.method == vim.env.KILL_AT and not killed and self.chat then
+  local closing = vim.env.KILL_AT == "closing" -- died, but its exit isn't processed yet (pipes still open)
+  if o.method == (closing and "session/load" or vim.env.KILL_AT) and not killed and self.chat then
     killed = true
+    if closing then
+      self._state.handle.is_closing = function() return true end
+      return rpc(self, o)
+    end
     -- an agent that can delete sessions (as Claude Code): the failed load then deletes the empty one
     self._agent_info.agentCapabilities.sessionCapabilities = { delete = {} }
     self._state.handle:kill(9)
   end
-  if o.method == "session/list" and vim.env.KILL_AT == "session/load" then return nil end -- so the load is tried
+  if o.method == "session/list" and vim.env.KILL_AT ~= "session/list" then return nil end -- so the load is tried
   return rpc(self, o)
 end
 vim.cmd("CodeCompanionRestore")
@@ -371,7 +376,7 @@ done
 (cd "$work/gone" && OUT="$work/out7" timeout 60 env -u TMUX nvim --headless -u "$repo/tests/init.lua" -c "luafile $work/typed.lua" >/dev/null 2>&1)
 echo '[{"agent":"opencode","sessionId":"ses_doesnotexist","title":"Gone","visible":true,"draft":"keep me"}]' >"$gone_record"
 (cd "$work/notitle" && OUT="$work/out8" timeout 60 env -u TMUX nvim --headless -u "$repo/tests/init.lua" -c "luafile $work/notitle.lua" >/dev/null 2>&1)
-for at in session/list session/load; do
+for at in session/list session/load closing; do
   echo '[{"agent":"opencode","sessionId":"ses_crash","title":"Crash","visible":true}]' >"$crash_record"
   (cd "$work/crash" && KILL_AT=$at OUT="$work/out9${at#session/}" timeout 60 env -u TMUX nvim --headless -u "$repo/tests/init.lua" -c "luafile $work/crash.lua" >/dev/null 2>&1)
   cp "$crash_record" "$work/out9${at#session/}.record"
@@ -398,6 +403,7 @@ mapfile -t typed <"$work/out7" 2>/dev/null
 mapfile -t notitle <"$work/out8" 2>/dev/null
 mapfile -t crashlist <"$work/out9list" 2>/dev/null
 mapfile -t crashload <"$work/out9load" 2>/dev/null
+mapfile -t crashclosing <"$work/out9closing" 2>/dev/null
 mapfile -t got <"$work/out" 2>/dev/null
 mapfile -t again <"$work/out2" 2>/dev/null
 source "$repo/tests/lib.sh"
@@ -435,7 +441,8 @@ check "" "${crashlist[0]-missing}" 'the agent dying while a saved session is loo
 check "$crashed" "${crashlist[1]:-}" 'and the restore toast finishes instead of waiting forever'
 check "" "${crashload[0]-missing}" 'the agent dying while a saved session replays gives no error'
 check "$crashed" "${crashload[1]:-}" 'and the restore toast finishes, not calling the session gone'
-for at in list load; do
+check "$crashed" "${crashclosing[1]:-}" 'an agent dead but not yet marked down during the replay: not counted gone'
+for at in list load closing; do
   case $(cat "$work/out9$at.record" 2>/dev/null) in
   *'"ses_crash"'*) check yes yes "the agent dying during the $at keeps the saved chat for next time" ;;
   *) check yes no "the agent dying during the $at keeps the saved chat for next time" ;;
