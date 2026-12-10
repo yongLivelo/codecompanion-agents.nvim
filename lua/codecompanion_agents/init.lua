@@ -176,9 +176,9 @@ local function agent_available(name)
 end
 
 -- the agent's own list, before patch_connection() filters it
-local function raw_session_list(conn)
+local function raw_session_list(conn, opts)
   local Connection = require("codecompanion.acp")
-  return (Connection._raw_session_list or Connection.session_list)(conn)
+  return (Connection._raw_session_list or Connection.session_list)(conn, opts)
 end
 
 -- One session-less connection per agent, kept warm for listing sessions and handed to a new chat
@@ -791,8 +791,10 @@ local function load_into(chat, session, opts, on_done)
         timeout = conn.adapter_modified.defaults.timeout or 20000, -- as session_list itself
       })
       if works then
-        -- that answer is the first page; list the rest only when there is more
-        local listed = works.nextCursor and raw_session_list(conn) or works.sessions or {}
+        -- that answer is the first page; list the rest only when there is more (codex-acp sends
+        -- null for none), all of it: a saved chat can be older than the newest 500
+        local more = type(works.nextCursor) == "string"
+        local listed = more and raw_session_list(conn, { max_sessions = math.huge }) or works.sessions or {}
         ok = vim.iter(listed):any(function(s)
           return s.sessionId == session.sessionId
         end)

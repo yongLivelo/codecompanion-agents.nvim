@@ -382,6 +382,36 @@ for at in session/list session/load closing; do
   cp "$crash_record" "$work/out9${at#session/}.record"
 done
 (cd "$work/gone" && OUT="$work/out4" timeout 60 env -u TMUX nvim --headless -u "$repo/tests/init.lua" -c "luafile $work/listfail.lua" >/dev/null 2>&1)
+# a saved session older than the agent's newest 500 for the folder: listed on a later page
+cat >"$work/paged.lua" <<'LUA'
+local loads, lists = 0, 0
+require("codecompanion")
+local C = require("codecompanion.acp")
+local rpc, load = C.send_rpc_request, C.load_session
+C.send_rpc_request = function(self, o)
+  if o.method ~= "session/list" or not self.chat then return rpc(self, o) end
+  lists = lists + 1
+  local page = tonumber((o.params.cursor or "p0"):sub(2))
+  local sessions = {}
+  for i = 1, 100 do
+    table.insert(sessions, { sessionId = ("ses_old%d_%d"):format(page, i), cwd = o.params.cwd })
+  end
+  if page == 5 then
+    table.insert(sessions, { sessionId = "ses_doesnotexist", cwd = o.params.cwd })
+  end
+  return { sessions = sessions, nextCursor = page < 5 and ("p" .. (page + 1)) or vim.NIL } -- codex-acp sends null
+end
+C.load_session = function(...) loads = loads + 1; return load(...) end
+vim.cmd("CodeCompanionRestore")
+vim.wait(20000, function()
+  local chat = require("codecompanion").last_chat()
+  return chat and chat.ui.input:get_prompt() ~= "" and not chat._restoring
+end)
+vim.fn.writefile({ tostring(loads), tostring(lists) }, vim.env.OUT)
+vim.cmd("qa!")
+LUA
+echo '[{"agent":"opencode","sessionId":"ses_doesnotexist","title":"Gone","visible":true,"draft":"keep me"}]' >"$gone_record"
+(cd "$work/gone" && OUT="$work/out10" timeout 60 env -u TMUX nvim --headless -u "$repo/tests/init.lua" -c "luafile $work/paged.lua" >/dev/null 2>&1)
 (cd "$work/twin" && RECORD="$twin_record" timeout 60 env -u TMUX nvim --headless -u "$repo/tests/init.lua" -c "luafile $work/twin.lua" >/dev/null 2>&1)
 # the other Neovim is saving: it holds the lock and has read the record (before this one quits)
 mkdir "$lock_record.lock"
@@ -396,6 +426,7 @@ wait
 (cd "$work/reopen" && timeout 60 env -u TMUX nvim --headless -u "$repo/tests/init.lua" -c "luafile $work/reopen.lua" >/dev/null 2>&1)
 mapfile -t gone <"$work/out3" 2>/dev/null
 mapfile -t listfail <"$work/out4" 2>/dev/null
+mapfile -t paged <"$work/out10" 2>/dev/null
 mapfile -t quitload <"$work/out5" 2>/dev/null
 mapfile -t closelist <"$work/out6list" 2>/dev/null
 mapfile -t closeload <"$work/out6load" 2>/dev/null
@@ -449,6 +480,7 @@ for at in list load closing; do
   esac
 done
 check "1" "${listfail[0]:-}" 'a failed session listing still tries the load instead of dropping the session'
+check "1" "${paged[0]:-}" 'a saved session past the newest 500 is still found and loaded'
 check "" "${quitload[0]-missing}" 'quitting while a saved session loads does not delete that session'
 check '[["ses_saved","new draft"]]' "$(python3 -c 'import json,sys; print(json.dumps([[e.get("sessionId"), e.get("draft")] for e in json.load(open(sys.argv[1]))], separators=(",", ":")))' "$reopen_record" 2>/dev/null)" \
   'a saved session open again in a Neovim that never restored is saved once, with its new draft'
