@@ -57,6 +57,14 @@ chat._recall_index, chat._recalled = nil, nil
 vim.v.errmsg = ""
 key("<C-p>")
 table.insert(out, text() .. ";" .. vim.v.errmsg)
+-- an attached file's "> Context:" block above an empty prompt: <C-p> still recalls, below the block
+vim.api.nvim_buf_set_lines(input.bufnr, 0, -1, false, {})
+chat._recall_index, chat._recalled = nil, nil
+input:add_context("> - <file>README.md</file>")
+key("<C-p>")
+local recalled = text()
+key("<C-n>")
+table.insert(out, recalled .. ";" .. text())
 -- the chat closed while its prompt picker is open: picking a prompt then gives no error
 require("codecompanion_agents").find_prompt()
 local p
@@ -85,7 +93,8 @@ check "" "${got[4]-x}" '<C-n> past the newest clears the prompt'
 check "my draft" "${got[5]:-}" 'a typed draft is never replaced'
 check "answer,answer,answer" "${got[6]:-}" 'in the history <C-p>/<C-n> land on answer headers, not ## headings inside answers'
 check "second question;" "${got[7]:-}" 'a prompt that was only --- is skipped, no error'
-check "true;" "${got[8]:-}" 'picking a prompt after its chat closed gives no error'
+check "> Context:|> - <file>README.md</file>||second question;> Context:|> - <file>README.md</file>||" "${got[8]:-}" '<C-p>/<C-n> work under a context block and keep it'
+check "true;" "${got[9]:-}" 'picking a prompt after its chat closed gives no error'
 
 [ "$fails" = 0 ] && echo "ok: codecompanion prompts"
 exit "$fails"

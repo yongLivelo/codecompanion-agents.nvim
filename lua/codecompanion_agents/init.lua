@@ -627,7 +627,8 @@ local function prompt_nav(chat, dir)
   if not input then
     return
   end
-  local text = table.concat(vim.api.nvim_buf_get_lines(input.bufnr, 0, -1, false), "\n")
+  -- get_prompt / clear_prompt skip the "> Context:" block CodeCompanion keeps above the prompt
+  local text = input:get_prompt()
   if text ~= "" and text ~= chat._recalled then
     return vim.notify("Clear the prompt first to recall an earlier one", vim.log.levels.WARN)
   end
@@ -638,12 +639,12 @@ local function prompt_nav(chat, dir)
   local index = math.max(1, ((text ~= "" and chat._recall_index) or (#prompts + 1)) + dir)
   if index > #prompts then
     chat._recall_index, chat._recalled = nil, nil
-    return vim.api.nvim_buf_set_lines(input.bufnr, 0, -1, false, {})
+    return input:clear_prompt()
   end
-  local lines = prompts[index].lines
-  vim.api.nvim_buf_set_lines(input.bufnr, 0, -1, false, lines)
-  chat._recall_index, chat._recalled = index, table.concat(lines, "\n")
-  vim.api.nvim_win_set_cursor(0, { #lines, 0 })
+  input:clear_prompt()
+  input:add_prompt(table.concat(prompts[index].lines, "\n"))
+  chat._recall_index, chat._recalled = index, input:get_prompt()
+  vim.api.nvim_win_set_cursor(0, { vim.api.nvim_buf_line_count(input.bufnr), 0 })
 end
 
 -- A prompt sent while the agent is busy is queued (chat._btw) until the turn ends; show it in the
