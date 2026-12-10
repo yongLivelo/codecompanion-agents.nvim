@@ -63,13 +63,22 @@ local function with_question(question, on_choice)
   end
 end
 
--- snacks picker shows each item as one line; wrap so long answers don't overflow the popup
-local select_opts = {
-  snacks = { win = { list = { wo = { wrap = true, linebreak = true } } } },
-}
-
+-- snacks' list draws one row per item (wrapping it hides the items below), so when an answer is
+-- too long for its row, show the highlighted one in full in snacks' preview pane
 local function select(items, opts, on_choice)
-  return vim.ui.select(items, vim.tbl_extend("force", opts, select_opts), on_choice)
+  if vim.iter(items):any(function(o)
+    return long(opts.format_item(o))
+  end) then
+    for _, o in ipairs(items) do
+      o.preview = { text = opts.format_item(o) }
+    end
+    opts.snacks = {
+      preview = "preview",
+      layout = { hidden = {} },
+      win = { preview = { wo = { wrap = true, linebreak = true } } },
+    }
+  end
+  return vim.ui.select(items, opts, on_choice)
 end
 
 -- JSON null (vim.NIL) anywhere in the request (a description, `required`…) reads as absent

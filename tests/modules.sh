@@ -7,7 +7,7 @@
 # lua/codecompanion_agents/questions.lua answers a form with scripted popups: fields in natural order (question_2
 # before question_10), a non-number asked again, multi-select, "Type my own answer" landing in the
 # <key>_custom field, cancel, every field skipped sending an empty object (not []), and JSON nulls
-# in the form read as absent, and choice popups ask snacks to wrap long answer lines;
+# in the form read as absent, and a long answer shown in full in the popup's preview;
 # lua/codecompanion_agents/saved_chats.lua keeps the saved chats this Neovim never reopened, writes open ones fresh,
 # drops a restored chat that was closed, and keeps a still-loading chat's entry and draft;
 # lua/codecompanion_agents/init.lua's setup, called twice, doesn't double its autocmds.
@@ -139,15 +139,17 @@ ok, err = pcall(questions.answer, vim.json.decode([[{"mode":"form","message":"Q"
   "required":null,"properties":{"c":{"type":"string","title":null,"description":null,"oneOf":[{"const":"A","title":null}]}}}}]]),
   function(result) sent = result end)
 put(ok and vim.json.encode(sent and sent.content) or tostring(err))
--- select popups ask snacks to wrap long answer lines
-local select_opts = nil
+-- a long answer is shown in full in snacks' preview pane; short ones keep the plain list
+local shown = {}
 vim.ui.select = function(items, opts, cb)
-  select_opts = opts.snacks
+  table.insert(shown, (opts.snacks and opts.snacks.preview or "none") .. ":" .. tostring(items[1].preview and items[1].preview.text))
   cb(items[1], 1)
 end
-questions.answer({ mode = "form", message = "Q", requestedSchema = { type = "object", properties = {
-  c = { type = "string", description = "Which?", oneOf = { { const = "a", title = "A" } } } } } }, function() end)
-put(tostring(select_opts and select_opts.win.list.wo.wrap and select_opts.win.list.wo.linebreak))
+for _, desc in ipairs({ "short", string.rep("long ", 20) }) do
+  questions.answer({ mode = "form", message = "Q", requestedSchema = { type = "object", properties = {
+    c = { type = "string", description = "Which?", oneOf = { { const = "a", title = "A", description = desc } } } } } }, function() end)
+end
+put(table.concat(vim.tbl_map(vim.trim, shown), "|"))
 vim.fn.writefile(out, vim.env.OUT)
 LUA
 
@@ -177,7 +179,7 @@ check "nostart,new" "${got[18]:-}" 'a prompt sent in a restored chat whose agent
 check "0" "${got[19]:-}" 'a second setup adds no autocmds'
 check "true" "${got[20]:-}" 'adapter() on an adapter without clientCapabilities adds elicitation'
 check '{"c":"A"}' "${got[21]:-}" 'JSON null for a title, description or required list in a question form is read as absent'
-check "true" "${got[22]:-}" 'select popup wraps long answer lines'
+check "none:nil|preview:A  — long long long long long long long long long long long long long long long long long long long long" "${got[22]:-}" 'a long answer shows in full in the popup preview, a short one has none'
 
 [ "$fails" = 0 ] && echo "ok: ai modules"
 exit "$fails"
