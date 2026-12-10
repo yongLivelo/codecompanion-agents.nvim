@@ -717,7 +717,9 @@ local function draw_history(chat, updates, on_done)
     if #user > 0 then
       local text = table.concat(user)
       table.insert(steps, function()
-        chat:add_buf_message({ role = config.constants.USER_ROLE, content = text })
+        -- force: a cleared chat already counts as the user's turn, so the first prompt got no
+        -- "## Me" header and <C-p> (user_prompts) never found it
+        chat:add_buf_message({ role = config.constants.USER_ROLE, content = text }, { force_role = true })
       end)
       user = {}
     end
