@@ -8,7 +8,8 @@
 # before question_10), a non-number asked again, multi-select, "Type my own answer" landing in the
 # <key>_custom field, cancel, and every field skipped sending an empty object (not []);
 # lua/codecompanion_agents/saved_chats.lua keeps the saved chats this Neovim never reopened, writes open ones fresh,
-# drops a restored chat that was closed, and keeps a still-loading chat's entry and draft.
+# drops a restored chat that was closed, and keeps a still-loading chat's entry and draft;
+# lua/codecompanion_agents/init.lua's setup, called twice, doesn't double its autocmds.
 # usage: tests/modules.sh
 
 set -u
@@ -17,7 +18,7 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/ai-modules-test.XXXXXX") || exit 1
 trap 'rm -rf -- "$work"' EXIT
 
 cat >"$work/t.lua" <<'LUA'
-package.path = vim.env.LUA_DIR .. "/?.lua;" .. package.path
+package.path = vim.env.LUA_DIR .. "/?.lua;" .. vim.env.LUA_DIR .. "/?/init.lua;" .. package.path
 local out = {}
 local function put(v) table.insert(out, tostring(v)) end
 
@@ -109,6 +110,12 @@ local kept, pending = saved_chats.merge(file, {
 put(ids(kept) .. " " .. tostring(pending))
 put(kept[#kept].draft) -- the loading chat keeps its saved draft while nothing is typed
 put(ids((saved_chats.merge(file, {}, {})))) -- restored nothing: the whole record stays
+-- setup called again (:Lazy reload) replaces its autocmds instead of adding a second set
+local agents = require("codecompanion_agents")
+agents.setup({ status = false })
+local once = #vim.api.nvim_get_autocmds({})
+agents.setup({ status = false })
+put(#vim.api.nvim_get_autocmds({}) - once)
 vim.fn.writefile(out, vim.env.OUT)
 LUA
 
@@ -133,6 +140,7 @@ check "accept {}" "${got[13]:-}" 'every field skipped: content is an empty objec
 check "codex-out,other-nvim,open-here,draft=typed,slow true" "${got[14]:-}" 'saved chats: kept, written fresh and dropped entries'
 check "saved draft" "${got[15]:-}" 'a chat still loading keeps its saved draft'
 check "mine,codex-out,other-nvim,open-here,slow" "${got[16]:-}" 'a Neovim that restored nothing keeps the whole record'
+check "0" "${got[17]:-}" 'a second setup adds no autocmds'
 
 [ "$fails" = 0 ] && echo "ok: ai modules"
 exit "$fails"

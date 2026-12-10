@@ -21,6 +21,9 @@ local config = {
   agent_env = {},
 }
 
+-- setup's autocmds: setup again (:Lazy reload) clears them instead of adding a second set
+local augroup = vim.api.nvim_create_augroup("codecompanion_agents", {})
+
 local function pick_agent(on_pick)
   vim.ui.select(config.agents, {
     prompt = "Agent",
@@ -402,6 +405,7 @@ end
 
 local function track_chat_windows()
   vim.api.nvim_create_autocmd({ "BufEnter", "FileType" }, {
+    group = augroup,
     callback = function(ev)
       chat_keys(ev.buf)
       vim.schedule(function() -- again after LazyVim's own FileType autocmd
@@ -410,6 +414,7 @@ local function track_chat_windows()
     end,
   })
   vim.api.nvim_create_autocmd("User", {
+    group = augroup,
     pattern = "VeryLazy",
     callback = function()
       vim.schedule(function()
@@ -418,6 +423,7 @@ local function track_chat_windows()
     end,
   })
   vim.api.nvim_create_autocmd({ "BufWinEnter", "FileType" }, {
+    group = augroup,
     callback = function(ev)
       update_bars()
       local shown = chat_by_bufnr(ev.buf)
@@ -437,6 +443,7 @@ local function track_chat_windows()
     end,
   })
   vim.api.nvim_create_autocmd("FileType", {
+    group = augroup,
     pattern = "codecompanion_chat_input",
     callback = function(ev)
       vim.api.nvim_buf_attach(ev.buf, false, {
@@ -453,6 +460,7 @@ local function track_chat_windows()
     end,
   })
   vim.api.nvim_create_autocmd("User", {
+    group = augroup,
     pattern = { "CodeCompanionChatCreated", "CodeCompanionChatClosed" }, -- hidden chats count too
     callback = function(ev)
       if ev.match == "CodeCompanionChatCreated" then
@@ -1595,6 +1603,7 @@ local function show_progress()
     return data.adapter and data.adapter.formatted_name or "Agent"
   end
   vim.api.nvim_create_autocmd("User", {
+    group = augroup,
     pattern = "CodeCompanionRequestStarted",
     callback = function(ev)
       local data = ev.data or {}
@@ -1627,6 +1636,7 @@ local function show_progress()
   -- a toast's float lives in the tab it was drawn in, and Snacks only moves it when its size changes:
   -- close the running ones on a tab change (zoom) so the next frame draws them in the new tab
   vim.api.nvim_create_autocmd("TabEnter", {
+    group = augroup,
     callback = function()
       for id in pairs(timers) do
         if _G.Snacks then
@@ -1636,6 +1646,7 @@ local function show_progress()
     end,
   })
   vim.api.nvim_create_autocmd("User", {
+    group = augroup,
     pattern = "CodeCompanionRequestFinished",
     callback = function(ev)
       local data = ev.data or {}
@@ -1783,6 +1794,7 @@ M.chat_keymaps = {
 -- Call at startup, before CodeCompanion loads: the autocmds must catch its first events.
 function M.setup(opts)
   config = vim.tbl_extend("force", config, opts or {})
+  vim.api.nvim_create_augroup("codecompanion_agents", { clear = true })
   if config.status and not status_targets[config.status] then
     vim.notify(
       ('codecompanion-agents: unknown status %q (use "workmux" or false)'):format(tostring(config.status)),
@@ -1791,6 +1803,7 @@ function M.setup(opts)
   end
   show_progress()
   vim.api.nvim_create_autocmd({ "FocusGained", "FocusLost" }, {
+    group = augroup,
     callback = function(ev)
       focused = ev.event == "FocusGained"
     end,
@@ -1804,9 +1817,10 @@ function M.setup(opts)
       save_chats()
     end
   end
-  vim.api.nvim_create_autocmd("User", { pattern = "PersistenceSavePre", callback = save })
-  vim.api.nvim_create_autocmd("VimLeavePre", { callback = save })
+  vim.api.nvim_create_autocmd("User", { group = augroup, pattern = "PersistenceSavePre", callback = save })
+  vim.api.nvim_create_autocmd("VimLeavePre", { group = augroup, callback = save })
   vim.api.nvim_create_autocmd("User", {
+    group = augroup,
     pattern = "PersistenceLoadPost",
     callback = function()
       if vim.uv.fs_stat(chats_file()) then
@@ -1825,6 +1839,7 @@ function M.setup(opts)
   -- (closing a chat does); delete those on the way out. A session still loading (a restore replaying)
   -- already holds the real session's id but doesn't count as used yet: never delete that one.
   vim.api.nvim_create_autocmd("VimLeavePre", {
+    group = augroup,
     callback = function()
       for _, chat in ipairs(open_chats()) do
         local conn = chat.acp_connection
@@ -1847,6 +1862,7 @@ function M.setup(opts)
   })
   -- start the session listers once the first chat opens, so the session picker never waits
   vim.api.nvim_create_autocmd("User", {
+    group = augroup,
     pattern = "CodeCompanionChatOpened",
     once = true,
     callback = function()
@@ -1855,6 +1871,7 @@ function M.setup(opts)
   })
   -- Agents edit files on disk; reload open buffers (and gitsigns) when a turn finishes.
   vim.api.nvim_create_autocmd("User", {
+    group = augroup,
     pattern = "CodeCompanionChatDone",
     callback = function()
       vim.cmd("silent! checktime")
