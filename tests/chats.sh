@@ -16,7 +16,8 @@
 # keeps the saved chat for next time, and that a prompt sent in a restoring chat before its agent
 # session exists is refused too, that a later listing page that fails keeps the saved chat instead of
 # calling it gone, and that closing the empty chat of an agent that didn't start keeps it too, and
-# that an agent dying between listing pages ends the restore toast without an error.
+# that an agent dying between listing pages ends the restore toast without an error, and that a
+# null entry in the saved-chats file (edited by hand) neither stops the save on quit nor drops the rest.
 # Runs with tests/init.lua; needs `opencode` installed.
 # usage: tests/chats.sh
 
@@ -426,6 +427,11 @@ mkdir -p "$work/broken"
 broken_record="$work/state/nvim/codecompanion-chats/$(printf %s "$work/broken" | tr '/' '%').json"
 echo '[{"agent":"opencode","sessionId":"ses_' >"$broken_record"
 (cd "$work/broken" && timeout 60 env -u TMUX nvim --headless -u "$repo/tests/init.lua" -c "luafile $work/throwaway.lua" >/dev/null 2>&1)
+# a saved-chats file with a null entry (edited by hand): quitting still saves, keeping the other entries
+mkdir -p "$work/nulls"
+nulls_record="$work/state/nvim/codecompanion-chats/$(printf %s "$work/nulls" | tr '/' '%').json"
+echo '[null,{"agent":"opencode","sessionId":null,"draft":"older draft"}]' >"$nulls_record"
+(cd "$work/nulls" && timeout 60 env -u TMUX nvim --headless -u "$repo/tests/init.lua" -c "luafile $work/throwaway.lua" >/dev/null 2>&1)
 # a saved session older than the agent's newest 500 for the folder: listed on a later page
 cat >"$work/paged.lua" <<'LUA'
 local loads, lists = 0, 0
@@ -545,6 +551,10 @@ check '[{"agent":"opencode","sessionId":"ses_' "$(cat "$broken_record.bak" 2>/de
 case $(cat "$broken_record" 2>/dev/null) in
 *'"side question"'*) check yes yes 'and the new record is written' ;;
 *) check yes no 'and the new record is written' ;;
+esac
+case $(cat "$nulls_record" 2>/dev/null) in
+*'"side question"'*'"older draft"'* | *'"older draft"'*'"side question"'*) check yes yes 'a null entry in the saved chats neither stops the save nor drops the others' ;;
+*) check yes no 'a null entry in the saved chats neither stops the save nor drops the others' ;;
 esac
 check "1" "${paged[0]:-}" 'a saved session past the newest 500 is still found and loaded'
 mapfile -t pagefail <"$work/out12" 2>/dev/null

@@ -1441,10 +1441,17 @@ end
 local function read_chats()
   local file = chats_file()
   local ok, saved = pcall(function()
-    return vim.json.decode(table.concat(vim.fn.readfile(file), ""))
+    return vim.json.decode(table.concat(vim.fn.readfile(file), ""), { luanil = { object = true } })
   end)
   if ok and type(saved) == "table" then
-    return saved
+    -- an entry that isn't an object (a null typed in by hand) would make the save on quit fail
+    local entries = {}
+    for _, entry in ipairs(saved) do
+      if type(entry) == "table" then
+        table.insert(entries, entry)
+      end
+    end
+    return entries
   end
   return {}, vim.uv.fs_stat(file) ~= nil
 end
