@@ -697,6 +697,7 @@ end
 local function set_draft(chat, draft)
   if draft and draft ~= "" and chat.ui.input:get_prompt() == "" then
     chat.ui.input:add_prompt(draft)
+    chat._draft = draft -- a killed terminal unloads the prompt buffer; save_chats then reads this copy
   end
 end
 
@@ -1661,10 +1662,17 @@ local function restore_chats(open_default)
   if loading > 0 then
     progress()
   end
-  if open_default and not vim.iter(open_chats()):any(function(c)
+  local chats = open_chats()
+  if open_default and not vim.iter(chats):any(function(c)
     return c.ui:is_visible()
   end) then
-    vim.cmd("CodeCompanionChat Toggle")
+    -- chats saved while hidden (the pane closed before quitting) reopen hidden: show one, since
+    -- CodeCompanion's Toggle would open a new empty chat beside it and its draft looks lost
+    if chats[1] then
+      show_chat(chats[1])
+    else
+      vim.cmd("CodeCompanionChat Toggle")
+    end
   end
 end
 

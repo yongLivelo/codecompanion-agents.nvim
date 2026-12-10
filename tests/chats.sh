@@ -17,7 +17,8 @@
 # session exists is refused too, that a later listing page that fails keeps the saved chat instead of
 # calling it gone, and that closing the empty chat of an agent that didn't start keeps it too, and
 # that an agent dying between listing pages ends the restore toast without an error, and that a
-# null entry in the saved-chats file (edited by hand) neither stops the save on quit nor drops the rest.
+# null entry in the saved-chats file (edited by hand) neither stops the save on quit nor drops the rest,
+# and a draft chat saved while hidden is shown by <leader>ac and keeps its draft after a killed terminal.
 # Runs with tests/init.lua; needs `opencode` installed.
 # usage: tests/chats.sh
 
@@ -378,6 +379,29 @@ vim.api.nvim_buf_set_lines(chat.ui.input.bufnr, 0, -1, false, { "changed draft" 
 vim.fn.writefile({}, vim.env.QUITTING)
 vim.cmd("qa!")
 LUA
+# a draft-only chat saved while hidden (its pane closed before quitting): <leader>ac shows it rather
+# than a new empty chat (HIDDEN=ac), and one restored hidden by persistence.nvim's session, never
+# shown, keeps its draft on a quit that unloads its prompt buffer first (a killed tmux session)
+cat >"$work/hidden.lua" <<'LUA'
+vim.notify = function() end
+if vim.env.HIDDEN == "ac" then
+  vim.api.nvim_feedkeys(vim.keycode(" ac"), "mx", false)
+else
+  vim.api.nvim_exec_autocmds("User", { pattern = "PersistenceLoadPost" })
+end
+local chat
+vim.wait(5000, function()
+  local entry = package.loaded["codecompanion"] and require("codecompanion.interactions.chat").buf_get_chat()[1]
+  chat = entry and entry.chat -- last_chat() skips hidden chats
+  return chat ~= nil and chat.ui.input:get_prompt() ~= ""
+end)
+local open = require("codecompanion.interactions.chat").buf_get_chat()
+vim.fn.writefile({ #open .. " " .. tostring(chat and chat.ui:is_visible()) }, vim.env.OUT)
+if chat then
+  vim.api.nvim_buf_delete(chat.ui.input.bufnr, { unload = true })
+end
+vim.cmd("qa!")
+LUA
 mkdir -p "$work/crash" "$work/notitle" "$work/gone" "$work/reopen" "$work/sub" "$work/twin" "$work/lock" "$work/state/nvim/codecompanion-chats"
 sub_record="$work/state/nvim/codecompanion-chats/$(printf %s "$work/sub" | tr '/' '%').json"
 echo '[{"agent":"opencode","visible":true,"draft":"sub draft"}]' >"$sub_record"
@@ -476,6 +500,12 @@ sleep 0.3
 printf '%s\n' "$other" >"$lock_record"
 rmdir "$lock_record.lock"
 wait
+mkdir -p "$work/hidden"
+hidden_record="$work/state/nvim/codecompanion-chats/$(printf %s "$work/hidden" | tr '/' '%').json"
+echo '[{"agent":"opencode","visible":false,"draft":"hidden draft"}]' >"$hidden_record"
+(cd "$work/hidden" && HIDDEN=ac OUT="$work/out13" timeout 60 env -u TMUX nvim --headless -u "$repo/tests/init.lua" -c "luafile $work/hidden.lua" >/dev/null 2>&1)
+echo '[{"agent":"opencode","visible":false,"draft":"hidden draft"}]' >"$hidden_record"
+(cd "$work/hidden" && OUT="$work/out14" timeout 60 env -u TMUX nvim --headless -u "$repo/tests/init.lua" -c "luafile $work/hidden.lua" >/dev/null 2>&1)
 (cd "$work/reopen" && OUT="$work/out5" timeout 60 env -u TMUX nvim --headless -u "$repo/tests/init.lua" -c "luafile $work/quitload.lua" >/dev/null 2>&1)
 (cd "$work/reopen" && timeout 60 env -u TMUX nvim --headless -u "$repo/tests/init.lua" -c "luafile $work/reopen.lua" >/dev/null 2>&1)
 mapfile -t gone <"$work/out3" 2>/dev/null
@@ -555,6 +585,12 @@ esac
 case $(cat "$nulls_record" 2>/dev/null) in
 *'"side question"'*'"older draft"'* | *'"older draft"'*'"side question"'*) check yes yes 'a null entry in the saved chats neither stops the save nor drops the others' ;;
 *) check yes no 'a null entry in the saved chats neither stops the save nor drops the others' ;;
+esac
+check "1 true" "$(cat "$work/out13" 2>/dev/null)" '<leader>ac shows a draft chat saved while hidden, no new empty chat beside it'
+check "1 false" "$(cat "$work/out14" 2>/dev/null)" 'persistence.nvim restores a draft chat hidden'
+case $(cat "$hidden_record" 2>/dev/null) in
+*'"hidden draft"'*) check yes yes 'a restored draft never shown survives a quit that unloads its prompt buffer' ;;
+*) check yes no 'a restored draft never shown survives a quit that unloads its prompt buffer' ;;
 esac
 check "1" "${paged[0]:-}" 'a saved session past the newest 500 is still found and loaded'
 mapfile -t pagefail <"$work/out12" 2>/dev/null
