@@ -809,8 +809,8 @@ local function load_into(chat, session, opts, on_done)
         chat._loaded = { updates = updates, title = session.title, draft = opts.draft }
         if chat.ui:is_visible() then
           render_loaded(chat)
-        else
-          chat:set_title(session.title or chat.title) -- for the bar and pickers until it is drawn
+        elseif session.title then -- a saved chat whose agent never named it has none (set_title asserts)
+          chat:set_title(session.title) -- for the bar and pickers until it is drawn
         end
       end
       if on_done then

@@ -10,7 +10,8 @@
 # folder too) saved meanwhile is kept, also when both quit at the same moment, and that quitting
 # while a saved session still loads doesn't delete it as an unused chat's empty session, and that
 # closing a chat while its saved session still loads gives no error and the restore toast finishes,
-# and that text typed in a restoring chat's prompt survives typing on while its history is drawn.
+# and that text typed in a restoring chat's prompt survives typing on while its history is drawn,
+# and that a hidden saved chat without a title (its agent never named it) restores without an error.
 # Runs with tests/init.lua; needs `opencode` installed.
 # usage: tests/chats.sh
 
@@ -207,6 +208,29 @@ vim.wait(20000, function() return chat()._drawing == nil end)
 vim.fn.writefile({ tostring(drawing), (chat().ui.input:get_prompt():gsub("\n", "|")) }, vim.env.OUT)
 vim.cmd("qa!")
 LUA
+# a hidden saved chat without a title (its agent never sent one) restores: no error, the toast finishes
+cat >"$work/notitle.lua" <<'LUA'
+local msgs = {}
+vim.notify = function(msg, level, o)
+  if o and o.id == "codecompanion_restore" then table.insert(msgs, (msg:gsub("\n", "|"))) end
+end
+vim.v.errmsg = ""
+require("codecompanion")
+local C = require("codecompanion.acp")
+local rpc = C.send_rpc_request
+C.send_rpc_request = function(self, o)
+  if o.method == "session/list" then return nil end -- so the load is tried
+  return rpc(self, o)
+end
+C.load_session = function(self, id)
+  self.session_id, self._loaded_session = id, true
+  return true
+end
+vim.cmd("CodeCompanionRestore")
+vim.wait(15000, function() return msgs[#msgs] and msgs[#msgs]:find("^Restored") ~= nil end)
+vim.fn.writefile({ vim.v.errmsg, msgs[#msgs] or "" }, vim.env.OUT)
+vim.cmd("qa!")
+LUA
 # a saved session open again (as from <leader>as) in a Neovim that never restored is saved once, with
 # its new draft, not kept twice with the old one
 cat >"$work/reopen.lua" <<'LUA'
@@ -287,7 +311,7 @@ vim.api.nvim_buf_set_lines(chat.ui.input.bufnr, 0, -1, false, { "changed draft" 
 vim.fn.writefile({}, vim.env.QUITTING)
 vim.cmd("qa!")
 LUA
-mkdir -p "$work/gone" "$work/reopen" "$work/sub" "$work/twin" "$work/lock" "$work/state/nvim/codecompanion-chats"
+mkdir -p "$work/notitle" "$work/gone" "$work/reopen" "$work/sub" "$work/twin" "$work/lock" "$work/state/nvim/codecompanion-chats"
 sub_record="$work/state/nvim/codecompanion-chats/$(printf %s "$work/sub" | tr '/' '%').json"
 echo '[{"agent":"opencode","visible":true,"draft":"sub draft"}]' >"$sub_record"
 twin_record="$work/state/nvim/codecompanion-chats/$(printf %s "$work/twin" | tr '/' '%').json"
@@ -296,6 +320,8 @@ gone_record="$work/state/nvim/codecompanion-chats/$(printf %s "$work/gone" | tr 
 echo '[{"agent":"opencode","sessionId":"ses_doesnotexist","title":"Gone","visible":true,"draft":"keep me"}]' >"$gone_record"
 lock_record="$work/state/nvim/codecompanion-chats/$(printf %s "$work/lock" | tr '/' '%').json"
 echo '[{"agent":"opencode","visible":true,"draft":"lock draft"}]' >"$lock_record"
+notitle_record="$work/state/nvim/codecompanion-chats/$(printf %s "$work/notitle" | tr '/' '%').json"
+echo '[{"agent":"opencode","sessionId":"ses_untitled","visible":false}]' >"$notitle_record"
 reopen_record="$work/state/nvim/codecompanion-chats/$(printf %s "$work/reopen" | tr '/' '%').json"
 echo '[{"agent":"opencode","sessionId":"ses_saved","title":"Saved","visible":true,"draft":"old draft"}]' >"$reopen_record"
 
@@ -314,6 +340,7 @@ for at in session/list session/load; do
 done
 (cd "$work/gone" && OUT="$work/out7" timeout 60 env -u TMUX nvim --headless -u "$repo/tests/init.lua" -c "luafile $work/typed.lua" >/dev/null 2>&1)
 echo '[{"agent":"opencode","sessionId":"ses_doesnotexist","title":"Gone","visible":true,"draft":"keep me"}]' >"$gone_record"
+(cd "$work/notitle" && OUT="$work/out8" timeout 60 env -u TMUX nvim --headless -u "$repo/tests/init.lua" -c "luafile $work/notitle.lua" >/dev/null 2>&1)
 (cd "$work/gone" && OUT="$work/out4" timeout 60 env -u TMUX nvim --headless -u "$repo/tests/init.lua" -c "luafile $work/listfail.lua" >/dev/null 2>&1)
 (cd "$work/twin" && RECORD="$twin_record" timeout 60 env -u TMUX nvim --headless -u "$repo/tests/init.lua" -c "luafile $work/twin.lua" >/dev/null 2>&1)
 # the other Neovim is saving: it holds the lock and has read the record (before this one quits)
@@ -333,6 +360,7 @@ mapfile -t quitload <"$work/out5" 2>/dev/null
 mapfile -t closelist <"$work/out6list" 2>/dev/null
 mapfile -t closeload <"$work/out6load" 2>/dev/null
 mapfile -t typed <"$work/out7" 2>/dev/null
+mapfile -t notitle <"$work/out8" 2>/dev/null
 mapfile -t got <"$work/out" 2>/dev/null
 mapfile -t again <"$work/out2" 2>/dev/null
 source "$repo/tests/lib.sh"
@@ -363,6 +391,8 @@ check "" "${closeload[0]-missing}" 'closing a chat while its saved session repla
 check "Restored 0 AI chat(s)" "${closeload[1]:-}" 'and the restore toast finishes although the load never returns'
 check "true" "${typed[0]:-}" 'a long restored history is drawn in slices'
 check "early|late" "${typed[1]:-}" 'text typed before it is drawn survives typing on while it draws'
+check "" "${notitle[0]-missing}" 'a hidden saved chat without a title restores without an error'
+check "Restored 1 AI chat(s)" "${notitle[1]:-}" 'and the restore toast finishes'
 check "1" "${listfail[0]:-}" 'a failed session listing still tries the load instead of dropping the session'
 check "" "${quitload[0]-missing}" 'quitting while a saved session loads does not delete that session'
 check '[["ses_saved","new draft"]]' "$(python3 -c 'import json,sys; print(json.dumps([[e.get("sessionId"), e.get("draft")] for e in json.load(open(sys.argv[1]))], separators=(",", ":")))' "$reopen_record" 2>/dev/null)" \
