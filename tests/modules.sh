@@ -7,7 +7,7 @@
 # lua/codecompanion_agents/questions.lua answers a form with scripted popups: fields in natural order (question_2
 # before question_10), a non-number asked again, multi-select, "Type my own answer" landing in the
 # <key>_custom field, cancel, every field skipped sending an empty object (not []), and JSON nulls
-# in the form read as absent;
+# in the form read as absent, and a long answer listing every answer in full in the question float;
 # lua/codecompanion_agents/saved_chats.lua keeps the saved chats this Neovim never reopened, writes open ones fresh,
 # drops a restored chat that was closed, and keeps a still-loading chat's entry and draft;
 # lua/codecompanion_agents/init.lua's setup, called twice, doesn't double its autocmds.
@@ -139,6 +139,23 @@ ok, err = pcall(questions.answer, vim.json.decode([[{"mode":"form","message":"Q"
   "required":null,"properties":{"c":{"type":"string","title":null,"description":null,"oneOf":[{"const":"A","title":null}]}}}}]]),
   function(result) sent = result end)
 put(ok and vim.json.encode(sent and sent.content) or tostring(err))
+-- a long answer: the float lists every answer in full; short ones open no float
+local function float_text(options)
+  local text = "none"
+  vim.ui.select = function(items, _, cb)
+    for _, w in ipairs(vim.api.nvim_list_wins()) do
+      if vim.api.nvim_win_get_config(w).relative ~= "" then
+        text = table.concat(vim.api.nvim_buf_get_lines(vim.api.nvim_win_get_buf(w), 0, -1, false), "|")
+      end
+    end
+    cb(items[1], 1)
+  end
+  questions.answer({ mode = "form", message = "Q", requestedSchema = { type = "object", properties = {
+    c = { type = "string", description = "Which?", oneOf = options } } } }, function() end)
+  return text
+end
+put(float_text({ { const = "a", title = "Fast", description = string.rep("very ", 20) .. "fast" }, { const = "b", title = "Slow" } }))
+put(float_text({ { const = "a", title = "Fast" }, { const = "b", title = "Slow" } }))
 vim.fn.writefile(out, vim.env.OUT)
 LUA
 
@@ -168,6 +185,8 @@ check "nostart,new" "${got[18]:-}" 'a prompt sent in a restored chat whose agent
 check "0" "${got[19]:-}" 'a second setup adds no autocmds'
 check "true" "${got[20]:-}" 'adapter() on an adapter without clientCapabilities adds elicitation'
 check '{"c":"A"}' "${got[21]:-}" 'JSON null for a title, description or required list in a question form is read as absent'
+check "Which?||Answers:|  1. Fast — $(printf 'very %.0s' {1..20})fast|  2. Slow" "${got[22]:-}" 'a long answer: the float lists every answer in full'
+check "none" "${got[23]:-}" 'short question and answers: no float'
 
 [ "$fails" = 0 ] && echo "ok: ai modules"
 exit "$fails"
