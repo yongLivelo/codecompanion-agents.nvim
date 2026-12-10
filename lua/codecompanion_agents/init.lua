@@ -823,7 +823,7 @@ local function load_into(chat, session, opts, on_done)
           end)
         cursor = page and type(page.nextCursor) == "string" and page.nextCursor or nil
         complete = page ~= nil and not cursor
-      until found or not cursor
+      until found or not cursor or not conn:is_ready() -- died between pages: no next page to ask for
       if found or complete then
         ok, unsure = found, false
       end
