@@ -9,7 +9,8 @@
 # the other folder's saved chats alone, and that a chat another Neovim (which restored the same
 # folder too) saved meanwhile is kept, also when both quit at the same moment, and that quitting
 # while a saved session still loads doesn't delete it as an unused chat's empty session, and that
-# closing a chat while its saved session still loads gives no error and the restore toast finishes.
+# closing a chat while its saved session still loads gives no error and the restore toast finishes,
+# and that text typed in a restoring chat's prompt survives typing on while its history is drawn.
 # Runs with tests/init.lua; needs `opencode` installed.
 # usage: tests/chats.sh
 
@@ -175,6 +176,37 @@ vim.wait(8000, function() return msgs[#msgs] and msgs[#msgs]:find("^Restored") ~
 vim.fn.writefile({ vim.v.errmsg .. table.concat(errors, "|"), msgs[#msgs] or "" }, vim.env.OUT)
 vim.cmd("qa!")
 LUA
+# text typed in a restoring chat's prompt before its history is drawn survives typing on while a long
+# history is drawn (the draw clears the prompt)
+cat >"$work/typed.lua" <<'LUA'
+vim.notify = function() end
+require("codecompanion")
+local C = require("codecompanion.acp")
+local async = require("codecompanion.utils.async")
+local rpc = C.send_rpc_request
+C.send_rpc_request = function(self, o)
+  if o.method == "session/list" then return nil end -- so the load is tried
+  return rpc(self, o)
+end
+C.load_session = function(self, id, opts) -- a long session: many messages to draw
+  async.wait(function(resume) vim.defer_fn(resume, 500) end)
+  for i = 1, 300 do
+    opts.on_session_update({ sessionUpdate = "user_message_chunk", content = { type = "text", text = "q" .. i } })
+    opts.on_session_update({ sessionUpdate = "agent_message_chunk", content = { type = "text", text = "a" .. i } })
+  end
+  self.session_id, self._loaded_session = id, true
+  return true
+end
+vim.cmd("CodeCompanionRestore")
+local function chat() return require("codecompanion").last_chat() end
+vim.wait(20000, function() return chat() and chat()._loading end, 1)
+vim.api.nvim_buf_set_lines(chat().ui.input.bufnr, 0, -1, false, { "early" })
+local drawing = vim.wait(20000, function() return chat()._drawing ~= nil end, 1)
+vim.api.nvim_buf_set_lines(chat().ui.input.bufnr, -1, -1, false, { "late" })
+vim.wait(20000, function() return chat()._drawing == nil end)
+vim.fn.writefile({ tostring(drawing), (chat().ui.input:get_prompt():gsub("\n", "|")) }, vim.env.OUT)
+vim.cmd("qa!")
+LUA
 # a saved session open again (as from <leader>as) in a Neovim that never restored is saved once, with
 # its new draft, not kept twice with the old one
 cat >"$work/reopen.lua" <<'LUA'
@@ -280,6 +312,8 @@ for at in session/list session/load; do
   (cd "$work/gone" && CLOSE_AT=$at OUT="$work/out6${at#session/}" timeout 60 env -u TMUX nvim --headless -u "$repo/tests/init.lua" -c "luafile $work/closemid.lua" >/dev/null 2>&1)
   echo '[{"agent":"opencode","sessionId":"ses_doesnotexist","title":"Gone","visible":true,"draft":"keep me"}]' >"$gone_record"
 done
+(cd "$work/gone" && OUT="$work/out7" timeout 60 env -u TMUX nvim --headless -u "$repo/tests/init.lua" -c "luafile $work/typed.lua" >/dev/null 2>&1)
+echo '[{"agent":"opencode","sessionId":"ses_doesnotexist","title":"Gone","visible":true,"draft":"keep me"}]' >"$gone_record"
 (cd "$work/gone" && OUT="$work/out4" timeout 60 env -u TMUX nvim --headless -u "$repo/tests/init.lua" -c "luafile $work/listfail.lua" >/dev/null 2>&1)
 (cd "$work/twin" && RECORD="$twin_record" timeout 60 env -u TMUX nvim --headless -u "$repo/tests/init.lua" -c "luafile $work/twin.lua" >/dev/null 2>&1)
 # the other Neovim is saving: it holds the lock and has read the record (before this one quits)
@@ -298,6 +332,7 @@ mapfile -t listfail <"$work/out4" 2>/dev/null
 mapfile -t quitload <"$work/out5" 2>/dev/null
 mapfile -t closelist <"$work/out6list" 2>/dev/null
 mapfile -t closeload <"$work/out6load" 2>/dev/null
+mapfile -t typed <"$work/out7" 2>/dev/null
 mapfile -t got <"$work/out" 2>/dev/null
 mapfile -t again <"$work/out2" 2>/dev/null
 source "$repo/tests/lib.sh"
@@ -326,6 +361,8 @@ check "" "${closelist[0]-missing}" 'closing a chat while its saved session is lo
 check "Restored 0 AI chat(s)" "${closelist[1]:-}" 'and the restore toast still finishes'
 check "" "${closeload[0]-missing}" 'closing a chat while its saved session replays gives no error'
 check "Restored 0 AI chat(s)" "${closeload[1]:-}" 'and the restore toast finishes although the load never returns'
+check "true" "${typed[0]:-}" 'a long restored history is drawn in slices'
+check "early|late" "${typed[1]:-}" 'text typed before it is drawn survives typing on while it draws'
 check "1" "${listfail[0]:-}" 'a failed session listing still tries the load instead of dropping the session'
 check "" "${quitload[0]-missing}" 'quitting while a saved session loads does not delete that session'
 check '[["ses_saved","new draft"]]' "$(python3 -c 'import json,sys; print(json.dumps([[e.get("sessionId"), e.get("draft")] for e in json.load(open(sys.argv[1]))], separators=(",", ":")))' "$reopen_record" 2>/dev/null)" \

@@ -765,6 +765,8 @@ render_loaded = function(chat)
     )
     set_draft(chat, typed ~= "" and typed or loaded.draft)
   end)
+  -- a long draw goes on for seconds: put the typed text back now, so typing on doesn't lose it
+  set_draft(chat, typed)
 end
 
 local function load_into(chat, session, opts, on_done)
