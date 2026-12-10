@@ -22,7 +22,7 @@ Needs Neovim 0.11+, CodeCompanion `^20`, [snacks.nvim](https://github.com/folke/
 { "yongLivelo/codecompanion-agents.nvim" }
 ```
 
-That is the whole setup: the plugin's `lazy.lua` brings CodeCompanion (`^20`) with adapters for the four agents, the keys below, and the blink.cmp, lualine and render-markdown settings (those three only when you have them). Log in to each agent's CLI first (`opencode auth login`, `claude`, `agy`, `codex login`); Claude Code and Codex also need their ACP adapters (`claude-agent-acp`, `codex-acp`) on `PATH`.
+That is the whole setup: the plugin's `lazy.lua` brings CodeCompanion (`^20`) with adapters for the four agents, the keys below, the blink.cmp, lualine and render-markdown settings (those three only when you have them), and makes yanky's history picker (LazyVim's `<leader>p`) paste into the window it was opened from, so a pick lands in the chat's prompt instead of the last file window. Log in to each agent's CLI first (`opencode auth login`, `claude`, `agy`, `codex login`); Claude Code and Codex also need their ACP adapters (`claude-agent-acp`, `codex-acp`) on `PATH`.
 
 | Key | What |
 | --- | --- |

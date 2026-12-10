@@ -128,6 +128,13 @@ return {
     end,
   },
   {
+    -- yanky's history picker (LazyVim's <leader>p) pastes into snacks' main window, by default the
+    -- last file window; the chat's prompt isn't a file, so the paste landed in another buffer
+    "folke/snacks.nvim",
+    optional = true,
+    opts = { picker = { sources = { yanky = { main = { current = true } } } } },
+  },
+  {
     "MeanderingProgrammer/render-markdown.nvim",
     optional = true,
     opts = {
