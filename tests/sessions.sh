@@ -100,6 +100,25 @@ vim.fn.writefile(out, vim.env.OUT)
 vim.cmd("qa!")
 LUA
 
+# an agent that sends null for a session's title and time (codex-acp), and an agents entry that
+# names no CodeCompanion adapter
+cat >"$work/nulls.lua" <<'LUA'
+local C = require("codecompanion.acp")
+local rpc = C.send_rpc_request
+C.send_rpc_request = function(self, o)
+  if o.method ~= "session/list" then return rpc(self, o) end
+  return { sessions = { { sessionId = "ses_null", cwd = o.params.cwd, title = vim.NIL, updatedAt = vim.NIL } }, nextCursor = vim.NIL }
+end
+require("codecompanion_agents").setup({ agents = { { name = "opencode", label = "OpenCode" }, { name = "typo", label = "Typo" } } })
+vim.v.errmsg = ""
+local start = vim.uv.now()
+vim.api.nvim_feedkeys(vim.keycode(" as"), "mx", false)
+local p
+vim.wait(10000, function() p = Snacks.picker.get()[1]; return p ~= nil and #p:items() > 0 end)
+local text = p and p:items()[1].text or "no picker"
+vim.fn.writefile({ text, vim.v.errmsg, (vim.uv.now() - start) < 4000 and "fast" or "waited" }, vim.env.OUT)
+vim.cmd("qa!")
+LUA
 cd "$work/project" || exit 1
 # raw ACP to opencode in this folder: acp <method> [params JSON...], one request each; prints replies
 acp() {
@@ -121,13 +140,18 @@ mapfile -t ids < <(acp session/new "$here" "$here" | grep -o '"sessionId":"[^"]*
 S1=${ids[0]:-} S2=${ids[1]:-}
 export S1 S2
 XDG_STATE_HOME="$work/state" OUT="$work/out" timeout 60 env -u TMUX nvim --headless -u "$repo/tests/init.lua" -c "luafile $work/t.lua" >/dev/null 2>&1
+XDG_STATE_HOME="$work/state" OUT="$work/outnull" timeout 60 env -u TMUX nvim --headless -u "$repo/tests/init.lua" -c "luafile $work/nulls.lua" >/dev/null 2>&1
 mapfile -t got <"$work/out" 2>/dev/null
+mapfile -t nulls <"$work/outnull" 2>/dev/null
 source "$repo/tests/lib.sh"
 check "open OpenCode new session  | open OpenCode new session " "${got[0]:-}" '<leader>ao lists both open chats'
 check "1 open; open OpenCode new session " "${got[1]:-}" '<C-x> closes the selected chat and the list is rebuilt'
 check "true" "${got[2]:-}" '<CR> shows the chat'
 check "0 open; Delete 1 session(s)? OpenCode · new session; Deleted 1 new chat(s)" "${got[3]:-}" '<C-d> on a new chat asks, then deletes it'
 check "2 loaded; local; yes yes" "${got[4]:-}" '<leader>as opens two picked sessions in two chats, both kept, times local'
+check " OpenCode ses_null " "${nulls[0]:-}" 'a session with a null title and time lists under its id'
+check "" "${nulls[1]-missing}" 'and gives no error, nor does an agents entry with no adapter'
+check "fast" "${nulls[2]:-}" 'the picker does not wait out the 5 s for that agent'
 # every session made in this throwaway folder goes
 mapfile -t left < <(acp session/list "$here" | grep -o '"sessionId":"[^"]*"' | cut -d'"' -f4 | sort -u)
 if [ "${#left[@]}" -gt 0 ]; then

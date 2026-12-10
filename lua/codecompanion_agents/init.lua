@@ -199,8 +199,14 @@ local function get_lister(name)
       pcall(idle.disconnect, idle) -- no session to close: it only ends the process
     end
   end, LISTER_IDLE_MS)
-  local conn = listers[name]
-    or require("codecompanion.acp").new({ adapter = require("codecompanion.adapters").resolve(name) })
+  -- an agents entry that names no CodeCompanion ACP adapter (a typo) lists nothing instead of erroring
+  local made, conn = pcall(function()
+    return listers[name]
+      or require("codecompanion.acp").new({ adapter = require("codecompanion.adapters").resolve(name) })
+  end)
+  if not made then
+    return
+  end
   listers[name] = conn
   if conn:connect_and_authenticate() then
     return conn
@@ -246,6 +252,11 @@ local function collect_sessions(on_done)
       require("codecompanion.utils.async").sync(function()
         local conn = get_lister(agent.name)
         for _, s in ipairs(conn and raw_session_list(conn) or {}) do
+          for k, v in pairs(s) do
+            if v == vim.NIL then -- JSON null (codex-acp's title and updatedAt): absent
+              s[k] = nil
+            end
+          end
           local chat = open[s.sessionId]
           if not chat or is_used(chat) then
             table.insert(items, { agent = agent, session = s, chat = chat })
