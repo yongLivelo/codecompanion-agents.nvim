@@ -65,6 +65,9 @@ end
 
 -- params: the request's params; reply(result) gets what to send back to the agent
 function M.answer(params, reply)
+  if type(params.message) ~= "string" then -- absent, or JSON null (vim.NIL)
+    params.message = nil
+  end
   if params.mode == "url" then
     return vim.ui.select(
       { "Open " .. tostring(params.url), "Cancel" },
@@ -122,7 +125,7 @@ function M.answer(params, reply)
     local prop = props[key]
     local prompt = (prop.title and prop.title ~= "Other" and prop.title .. ": " or "")
       .. (prop.description or (#keys == 1 and params.message) or params.message or key)
-    local list = prop.type == "array" and prop.items or prop
+    local list = prop.type == "array" and (prop.items or {}) or prop -- no items: asked as free text
     local options = {}
     for _, o in ipairs(list.oneOf or list.anyOf or {}) do
       table.insert(options, { value = o.const, label = o.title or tostring(o.const), desc = o.description })

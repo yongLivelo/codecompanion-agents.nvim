@@ -41,6 +41,8 @@ end
 -- answer_elicitation() (Claude even disables AskUserQuestion without it), and add agent_env.
 -- codecompanion_opts() wraps its adapters in this; wrap your own ACP adapters in it too.
 function M.adapter(adapter)
+  adapter.parameters = adapter.parameters or {}
+  adapter.parameters.clientCapabilities = adapter.parameters.clientCapabilities or {}
   adapter.parameters.clientCapabilities.elicitation = { form = vim.empty_dict(), url = vim.empty_dict() }
   adapter.env = vim.tbl_extend("force", adapter.env or {}, config.agent_env)
   return adapter

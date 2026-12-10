@@ -88,6 +88,14 @@ sent = run({})
 put(sent.action)
 sent = run({ "" }, { type = "object", properties = { note = { type = "string", description = "Anything else?" } } })
 put(sent.action .. " " .. vim.json.encode(sent.content))
+-- JSON null for the message (vim.NIL) and an array field without items: asked, not an error
+vim.ui.input = function(_, cb) cb("x") end
+local ok, err = pcall(questions.answer, {
+  mode = "form",
+  message = vim.NIL,
+  requestedSchema = { type = "object", properties = { tags = { type = "array" } } },
+}, function(result) sent = result end)
+put(ok and sent.action or tostring(err))
 
 -- saved chats: which entries are written on quit
 local saved_chats = require("codecompanion_agents.saved_chats")
@@ -116,6 +124,9 @@ agents.setup({ status = false })
 local once = #vim.api.nvim_get_autocmds({})
 agents.setup({ status = false })
 put(#vim.api.nvim_get_autocmds({}) - once)
+-- adapter() on your own ACP adapter that sets no clientCapabilities
+local made, adapter = pcall(agents.adapter, { name = "mine", type = "acp", parameters = {} })
+put(made and tostring(adapter.parameters.clientCapabilities.elicitation ~= nil) or tostring(adapter))
 vim.fn.writefile(out, vim.env.OUT)
 LUA
 
@@ -137,10 +148,12 @@ check '{"action":"accept","content":{"question_0":"Green","question_10":["A","C"
 check '{"question_0_custom":"Purple","question_10":[],"question_2":3}' "$(sorted "${got[11]:-}")" 'own answer goes to the _custom field'
 check cancel "${got[12]:-}" 'closing a popup cancels'
 check "accept {}" "${got[13]:-}" 'every field skipped: content is an empty object'
-check "codex-out,other-nvim,open-here,draft=typed,slow true" "${got[14]:-}" 'saved chats: kept, written fresh and dropped entries'
-check "saved draft" "${got[15]:-}" 'a chat still loading keeps its saved draft'
-check "mine,codex-out,other-nvim,open-here,slow" "${got[16]:-}" 'a Neovim that restored nothing keeps the whole record'
-check "0" "${got[17]:-}" 'a second setup adds no autocmds'
+check "accept" "${got[14]:-}" 'a null message and an array field without items are asked, no error'
+check "codex-out,other-nvim,open-here,draft=typed,slow true" "${got[15]:-}" 'saved chats: kept, written fresh and dropped entries'
+check "saved draft" "${got[16]:-}" 'a chat still loading keeps its saved draft'
+check "mine,codex-out,other-nvim,open-here,slow" "${got[17]:-}" 'a Neovim that restored nothing keeps the whole record'
+check "0" "${got[18]:-}" 'a second setup adds no autocmds'
+check "true" "${got[19]:-}" 'adapter() on an adapter without clientCapabilities adds elicitation'
 
 [ "$fails" = 0 ] && echo "ok: ai modules"
 exit "$fails"
