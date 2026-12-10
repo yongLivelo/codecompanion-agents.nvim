@@ -118,6 +118,10 @@ local kept, pending = saved_chats.merge(file, {
 put(ids(kept) .. " " .. tostring(pending))
 put(kept[#kept].draft) -- the loading chat keeps its saved draft while nothing is typed
 put(ids((saved_chats.merge(file, {}, {})))) -- restored nothing: the whole record stays
+-- a restored chat whose agent didn't start, then a prompt sent in it (a new session): both are kept
+put(ids((saved_chats.merge({ { agent = "codex", sessionId = "nostart", draft = "d" } }, {
+  { agent = "codex", session = "new", used = true, draft = "", restoring = true, entry = { agent = "codex", sessionId = "nostart", draft = "d" } },
+}, { nostart = true }))))
 -- setup called again (:Lazy reload) replaces its autocmds instead of adding a second set
 local agents = require("codecompanion_agents")
 agents.setup({ status = false })
@@ -152,8 +156,9 @@ check "accept" "${got[14]:-}" 'a null message and an array field without items a
 check "codex-out,other-nvim,open-here,draft=typed,slow true" "${got[15]:-}" 'saved chats: kept, written fresh and dropped entries'
 check "saved draft" "${got[16]:-}" 'a chat still loading keeps its saved draft'
 check "mine,codex-out,other-nvim,open-here,slow" "${got[17]:-}" 'a Neovim that restored nothing keeps the whole record'
-check "0" "${got[18]:-}" 'a second setup adds no autocmds'
-check "true" "${got[19]:-}" 'adapter() on an adapter without clientCapabilities adds elicitation'
+check "nostart,new" "${got[18]:-}" 'a prompt sent in a restored chat whose agent did not start keeps the saved session too'
+check "0" "${got[19]:-}" 'a second setup adds no autocmds'
+check "true" "${got[20]:-}" 'adapter() on an adapter without clientCapabilities adds elicitation'
 
 [ "$fails" = 0 ] && echo "ok: ai modules"
 exit "$fails"

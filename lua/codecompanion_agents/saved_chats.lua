@@ -33,15 +33,20 @@ function M.merge(saved, chats, restoring)
     local used = chat.session and chat.used
     local draft = chat.draft ~= "" and chat.draft or nil
     pending = pending or (chat.restoring and not used) or false
-    if chat.restoring and not used and chat.entry then
-      -- still loading, or its agent never started: keep the saved entry as it was
+    local entry = chat.restoring and chat.entry
+    if entry and not (used and chat.session == entry.sessionId) then
+      -- still loading, or its agent never started or loaded it: keep the saved entry as it was, also
+      -- when a prompt was sent in it meanwhile (that went to a new session, saved below)
       local kept = {}
-      for k, v in pairs(chat.entry) do
+      for k, v in pairs(entry) do
         kept[k] = v
       end
-      kept.draft = draft or kept.draft -- nothing typed yet: the saved draft stays
+      if not used then
+        kept.draft = draft or kept.draft -- nothing typed yet: the saved draft stays
+      end
       table.insert(out, kept)
-    elseif used or draft then
+    end
+    if used or (draft and not entry) then
       table.insert(out, {
         agent = chat.agent,
         sessionId = used and chat.session or nil, -- an unused chat's empty session is deleted on quit
