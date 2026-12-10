@@ -18,7 +18,8 @@
 # calling it gone, and that closing the empty chat of an agent that didn't start keeps it too, and
 # that an agent dying between listing pages ends the restore toast without an error, and that a
 # null entry in the saved-chats file (edited by hand) neither stops the save on quit nor drops the rest,
-# and a draft chat saved while hidden is shown by <leader>ac and keeps its draft after a killed terminal.
+# and a draft chat saved while hidden is shown by <leader>ac and keeps its draft after a killed terminal,
+# and a chat saved after a :cd is looked up and loaded in its session's own folder, not :pwd.
 # Runs with tests/init.lua; needs `opencode` installed.
 # usage: tests/chats.sh
 
@@ -490,6 +491,35 @@ echo '[{"agent":"opencode","sessionId":"ses_doesnotexist","title":"Gone","visibl
 echo '[{"agent":"opencode","sessionId":"ses_doesnotexist","title":"Gone","visible":true,"draft":"keep me"}]' >"$gone_record"
 (cd "$work/gone" && FAIL_PAGE=3 OUT="$work/out12" timeout 60 env -u TMUX nvim --headless -u "$repo/tests/init.lua" -c "luafile $work/paged.lua" >/dev/null 2>&1)
 cp "$gone_record" "$work/out12.record"
+# a chat started in origin/ and saved after `:cd moved/`: the agents list and load a session only in
+# its own folder, so it is looked up and loaded there, and still in the record after the next quit
+cat >"$work/moved.lua" <<'LUA'
+local cwds = {}
+require("codecompanion")
+local C = require("codecompanion.acp")
+local rpc = C.send_rpc_request
+C.send_rpc_request = function(self, o)
+  if not self.chat or (o.method ~= "session/list" and o.method ~= "session/load") then return rpc(self, o) end
+  if o.method == "session/load" then
+    rpc(self, o) -- the real agent fails it; the plugin sets the folder on the way
+    table.insert(cwds, o.method .. "=" .. o.params.cwd)
+    return {} -- the agent has it
+  end
+  table.insert(cwds, o.method .. "=" .. o.params.cwd)
+  return { sessions = o.params.cwd == vim.env.ORIGIN and { { sessionId = "ses_moved", cwd = o.params.cwd } } or {} }
+end
+vim.cmd("CodeCompanionRestore")
+vim.wait(20000, function()
+  local chat = require("codecompanion").last_chat()
+  return chat and not chat._restoring
+end)
+vim.fn.writefile({ (table.concat(cwds, " "):gsub(vim.pesc(vim.env.ORIGIN), "ORIGIN")) }, vim.env.OUT)
+vim.cmd("qa!")
+LUA
+mkdir -p "$work/moved"
+moved_record="$work/state/nvim/codecompanion-chats/$(printf %s "$work/moved" | tr '/' '%').json"
+echo '[{"agent":"opencode","sessionId":"ses_moved","title":"Moved","visible":true,"cwd":"'"$work/origin"'"}]' >"$moved_record"
+(cd "$work/moved" && ORIGIN="$work/origin" OUT="$work/out15" timeout 60 env -u TMUX nvim --headless -u "$repo/tests/init.lua" -c "luafile $work/moved.lua" >/dev/null 2>&1)
 (cd "$work/twin" && RECORD="$twin_record" timeout 60 env -u TMUX nvim --headless -u "$repo/tests/init.lua" -c "luafile $work/twin.lua" >/dev/null 2>&1)
 # the other Neovim is saving: it holds the lock and has read the record (before this one quits)
 mkdir "$lock_record.lock"
@@ -612,6 +642,11 @@ check '["other nvim chat","twin draft"]' "$(python3 -c 'import json,sys; print(j
 
 check '["changed draft","other quitter"]' "$(python3 -c 'import json,sys; print(json.dumps(sorted(e.get("draft") for e in json.load(open(sys.argv[1]))), separators=(",", ":")))' "$lock_record" 2>/dev/null)" \
   'two Neovims quitting at once: neither overwrites the chats the other saved'
+
+check "session/list=ORIGIN session/load=ORIGIN" "$(cat "$work/out15" 2>/dev/null)" \
+  'a chat saved after a :cd is looked up and loaded in its own folder'
+check '[["ses_moved","'"$work/origin"'"]]' "$(python3 -c 'import json,sys; print(json.dumps([[e.get("sessionId"), e.get("cwd")] for e in json.load(open(sys.argv[1]))], separators=(",", ":")))' "$moved_record" 2>/dev/null)" \
+  'and stays in the record, with its folder, after the next quit'
 
 [ "$fails" = 0 ] && echo "ok: codecompanion chats"
 exit "$fails"

@@ -832,7 +832,7 @@ local function load_into(chat, session, opts, on_done)
       repeat
         local page = conn:send_rpc_request({
           method = "session/list",
-          params = { cwd = vim.fn.getcwd(), cursor = cursor },
+          params = { cwd = session.cwd or vim.fn.getcwd(), cursor = cursor },
           timeout = conn.adapter_modified.defaults.timeout or 20000, -- as session_list itself
         })
         found = found
@@ -851,11 +851,14 @@ local function load_into(chat, session, opts, on_done)
     -- (as when the agent died meanwhile)
     ok = ok and chat_by_bufnr(chat.bufnr) ~= nil and conn:is_ready()
     if ok then
+      conn._load_cwd = session.cwd -- a saved chat's folder: the agent loads it only there (send_rpc_request)
       ok = conn:load_session(session.sessionId, {
         on_session_update = function(update, o)
           table.insert(updates, { update = update, session_id = o and o.session_id })
         end,
       })
+      conn._load_cwd = nil
+      conn._cwd = ok and session.cwd or conn._cwd
     end
     vim.schedule(function()
       chat._loading = nil
@@ -1332,6 +1335,9 @@ local function patch_connection()
     if handle and handle.is_closing and handle:is_closing() then
       return nil
     end
+    if self._load_cwd and opts.method == "session/load" then -- CodeCompanion always sends :pwd
+      opts.params.cwd = self._load_cwd
+    end
     return send_rpc_request(self, opts)
   end
   local session_list = Connection.session_list
@@ -1536,6 +1542,7 @@ local function save_chats()
       restoring = chat._restoring,
       entry = chat._restore_entry,
       limit_at = chat._limit_wait and chat._limit_wait.at,
+      cwd = conn and conn._cwd,
     })
   end
   local old, broken = read_chats()
@@ -1633,7 +1640,7 @@ local function restore_chats(open_default)
         loading = loading + 1
         local chat
         chat = open_session(
-          { agent = agent, session = { sessionId = entry.sessionId, title = entry.title } },
+          { agent = agent, session = { sessionId = entry.sessionId, title = entry.title, cwd = entry.cwd } },
           { show = entry.visible, draft = entry.draft, verify = true },
           function(ok, why)
             loading = loading - 1

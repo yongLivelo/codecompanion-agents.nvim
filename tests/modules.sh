@@ -10,7 +10,7 @@
 # in the form read as absent, and a long answer shown in full in the popup's preview;
 # lua/codecompanion_agents/saved_chats.lua keeps the saved chats this Neovim never reopened, writes open ones fresh,
 # drops a restored chat that was closed, keeps a still-loading chat's entry and draft, and saves a
-# pending usage-limit "continue";
+# pending usage-limit "continue" and the session's folder;
 # lua/codecompanion_agents/init.lua's setup, called twice, doesn't double its autocmds.
 # usage: tests/modules.sh
 
@@ -152,6 +152,7 @@ for _, desc in ipairs({ "short", string.rep("long ", 20) }) do
 end
 put(table.concat(vim.tbl_map(vim.trim, shown), "|"))
 put(saved_chats.merge({}, { { agent = "claude_code", session = "s", used = true, draft = "", limit_at = 1700000000 } }, {})[1].limit_at)
+put(saved_chats.merge({}, { { agent = "opencode", session = "s", used = true, draft = "", cwd = "/origin" } }, {})[1].cwd)
 vim.fn.writefile(out, vim.env.OUT)
 LUA
 
@@ -183,6 +184,7 @@ check "true" "${got[20]:-}" 'adapter() on an adapter without clientCapabilities 
 check '{"c":"A"}' "${got[21]:-}" 'JSON null for a title, description or required list in a question form is read as absent'
 check "none:nil|preview:A  — long long long long long long long long long long long long long long long long long long long long" "${got[22]:-}" 'a long answer shows in full in the popup preview, a short one has none'
 check "1700000000" "${got[23]:-}" 'a chat waiting for a usage-limit reset saves when "continue" goes out'
+check "/origin" "${got[24]:-}" 'a used chat saves the folder its session belongs to'
 
 [ "$fails" = 0 ] && echo "ok: ai modules"
 exit "$fails"
