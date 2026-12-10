@@ -1181,24 +1181,11 @@ local esc_pressed_at = 0
 local usage_limit = require("codecompanion_agents.usage_limit")
 local LIMIT_RETRY = 30 * 60
 
-local function continue_after_limit(chat, err)
-  local now = os.time()
-  local wait = usage_limit.reset_in(err, now)
-  local name = chat.adapter.formatted_name
-  if not (wait or usage_limit.is_limit(err)) then
-    return
-  end
-  local token = {}
+-- sends "continue" in `chat` at `at` (os.time) unless you write in it first. chat._limit_wait.at is
+-- saved with the chat (save_chats), so a restored chat waits on (restore_chats)
+local function continue_at(chat, at)
+  local token = { at = at }
   chat._limit_wait = token
-  local at = wait and now + wait + 60 or now + LIMIT_RETRY
-  vim.notify(
-    ('%s hit its usage limit%s: "continue" goes out at %s unless you write in this chat first'):format(
-      name,
-      wait and "" or " without saying when it resets (tried every 30 min)",
-      os.date(at - now > 86400 and "%b %d %H:%M" or "%H:%M", at)
-    ),
-    vim.log.levels.WARN
-  )
   local function check()
     if chat._limit_wait ~= token or not chat_by_bufnr(chat.bufnr) or chat.current_request then
       return -- you wrote in it, closed it, or it is busy
@@ -1207,14 +1194,42 @@ local function continue_after_limit(chat, err)
     if os.time() < at then
       return vim.defer_fn(check, math.min(at - os.time(), 60) * 1000)
     end
+    -- a restored chat whose history isn't drawn yet: "continue" would land in it and be wiped by the draw
+    if chat._loaded then
+      render_loaded(chat)
+    end
+    if chat._loading or chat._drawing then
+      return vim.defer_fn(check, 1000)
+    end
     chat._limit_wait = nil
     if chat.ui.input:get_prompt() ~= "" then
-      return vim.notify(name .. "'s limit has reset; your prompt is waiting in the chat", vim.log.levels.INFO)
+      return vim.notify(
+        chat.adapter.formatted_name .. "'s limit has reset; your prompt is waiting in the chat",
+        vim.log.levels.INFO
+      )
     end
     chat.ui.input:add_prompt("continue")
     chat:submit()
   end
   vim.defer_fn(check, 60000)
+end
+
+local function continue_after_limit(chat, err)
+  local now = os.time()
+  local wait = usage_limit.reset_in(err, now)
+  if not (wait or usage_limit.is_limit(err)) then
+    return
+  end
+  local at = wait and now + wait + 60 or now + LIMIT_RETRY
+  vim.notify(
+    ('%s hit its usage limit%s: "continue" goes out at %s unless you write in this chat first'):format(
+      chat.adapter.formatted_name,
+      wait and "" or " without saying when it resets (tried every 30 min)",
+      os.date(at - now > 86400 and "%b %d %H:%M" or "%H:%M", at)
+    ),
+    vim.log.levels.WARN
+  )
+  continue_at(chat, at)
 end
 
 local function esc_interrupt(chat)
@@ -1520,6 +1535,7 @@ local function save_chats()
       draft = draft,
       restoring = chat._restoring,
       entry = chat._restore_entry,
+      limit_at = chat._limit_wait and chat._limit_wait.at,
     })
   end
   local old, broken = read_chats()
@@ -1644,6 +1660,8 @@ local function restore_chats(open_default)
             end
             if not ok then
               set_draft(chat, entry.draft) -- the unsent prompt survives even if its session is gone
+            elseif entry.limit_at then -- quit while waiting for a usage-limit reset: wait on
+              continue_at(chat, entry.limit_at)
             end
             progress()
           end

@@ -9,7 +9,7 @@ end
 
 -- saved: the entries now in the file. chats: one record per chat open here: { agent, session (id or
 -- nil), used, title, visible, draft ("" for none), restoring (still loading or its agent never
--- started), entry (the saved entry it was restored from) }. restoring: the keys this Neovim reopened.
+-- started), entry (the saved entry it was restored from), limit_at }. restoring: the keys this Neovim reopened.
 -- Returns the entries to write, and whether a restore is still pending (then an empty result must not
 -- replace the file).
 function M.merge(saved, chats, restoring)
@@ -53,6 +53,7 @@ function M.merge(saved, chats, restoring)
         title = used and chat.title or nil,
         visible = chat.visible,
         draft = draft,
+        limit_at = used and chat.limit_at or nil, -- when "continue" goes out after a usage limit
       })
     end
   end
