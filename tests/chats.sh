@@ -8,7 +8,8 @@
 # prompt in a Neovim that never restored (both come back), and that a :cd before quitting leaves
 # the other folder's saved chats alone, and that a chat another Neovim (which restored the same
 # folder too) saved meanwhile is kept, also when both quit at the same moment, and that quitting
-# while a saved session still loads doesn't delete it as an unused chat's empty session.
+# while a saved session still loads doesn't delete it as an unused chat's empty session, and that
+# closing a chat while its saved session still loads gives no error and the restore toast finishes.
 # Runs with tests/init.lua; needs `opencode` installed.
 # usage: tests/chats.sh
 
@@ -140,6 +141,23 @@ end)
 vim.fn.writefile({ tostring(loads) }, vim.env.OUT)
 vim.cmd("qa!")
 LUA
+# closing a chat while its saved session still loads: no error, and the restore toast still says done
+cat >"$work/closemid.lua" <<'LUA'
+local msgs = {}
+vim.notify = function(msg, _, o)
+  if o and o.id == "codecompanion_restore" then table.insert(msgs, (msg:gsub("\n", "|"))) end
+end
+vim.v.errmsg = ""
+vim.cmd("CodeCompanionRestore")
+vim.wait(20000, function()
+  local chat = require("codecompanion").last_chat()
+  return chat and chat._loading
+end)
+require("codecompanion").last_chat():close()
+vim.wait(8000, function() return msgs[#msgs] and msgs[#msgs]:find("^Restored") ~= nil end)
+vim.fn.writefile({ vim.v.errmsg, msgs[#msgs] or "" }, vim.env.OUT)
+vim.cmd("qa!")
+LUA
 # a saved session open again (as from <leader>as) in a Neovim that never restored is saved once, with
 # its new draft, not kept twice with the old one
 cat >"$work/reopen.lua" <<'LUA'
@@ -241,6 +259,8 @@ OUT="$work/out2" timeout 60 env -u TMUX nvim --headless -u "$repo/tests/init.lua
 SUB="$work/sub" timeout 60 env -u TMUX nvim --headless -u "$repo/tests/init.lua" -c "luafile $work/cdquit.lua" >/dev/null 2>&1
 (cd "$work/gone" && OUT="$work/out3" timeout 60 env -u TMUX nvim --headless -u "$repo/tests/init.lua" -c "luafile $work/vanished.lua" >/dev/null 2>&1)
 echo '[{"agent":"opencode","sessionId":"ses_doesnotexist","title":"Gone","visible":true,"draft":"keep me"}]' >"$gone_record"
+(cd "$work/gone" && OUT="$work/out6" timeout 60 env -u TMUX nvim --headless -u "$repo/tests/init.lua" -c "luafile $work/closemid.lua" >/dev/null 2>&1)
+echo '[{"agent":"opencode","sessionId":"ses_doesnotexist","title":"Gone","visible":true,"draft":"keep me"}]' >"$gone_record"
 (cd "$work/gone" && OUT="$work/out4" timeout 60 env -u TMUX nvim --headless -u "$repo/tests/init.lua" -c "luafile $work/listfail.lua" >/dev/null 2>&1)
 (cd "$work/twin" && RECORD="$twin_record" timeout 60 env -u TMUX nvim --headless -u "$repo/tests/init.lua" -c "luafile $work/twin.lua" >/dev/null 2>&1)
 # the other Neovim is saving: it holds the lock and has read the record (before this one quits)
@@ -257,6 +277,7 @@ wait
 mapfile -t gone <"$work/out3" 2>/dev/null
 mapfile -t listfail <"$work/out4" 2>/dev/null
 mapfile -t quitload <"$work/out5" 2>/dev/null
+mapfile -t closemid <"$work/out6" 2>/dev/null
 mapfile -t got <"$work/out" 2>/dev/null
 mapfile -t again <"$work/out2" 2>/dev/null
 source "$repo/tests/lib.sh"
@@ -281,6 +302,8 @@ esac
 check "0" "${gone[0]:-}" 'a vanished saved session gives no error'
 check "keep me" "${gone[1]:-}" 'its unsent prompt is still put back'
 check '[{"agent":"opencode","draft":"keep me","visible":true}]' "$(python3 -c 'import json,sys; print(json.dumps(json.load(open(sys.argv[1])), sort_keys=True, separators=(",", ":")))' "$gone_record" 2>/dev/null)" 'the record keeps the draft and drops the session'
+check "" "${closemid[0]-missing}" 'closing a chat while its saved session loads gives no error'
+check "Restored 0 AI chat(s)" "${closemid[1]:-}" 'and the restore toast still finishes'
 check "1" "${listfail[0]:-}" 'a failed session listing still tries the load instead of dropping the session'
 check "" "${quitload[0]-missing}" 'quitting while a saved session loads does not delete that session'
 check '[["ses_saved","new draft"]]' "$(python3 -c 'import json,sys; print(json.dumps([[e.get("sessionId"), e.get("draft")] for e in json.load(open(sys.argv[1]))], separators=(",", ":")))' "$reopen_record" 2>/dev/null)" \

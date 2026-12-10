@@ -799,6 +799,7 @@ local function load_into(chat, session, opts, on_done)
     end
     vim.schedule(function()
       chat._loading = nil
+      ok = ok and chat_by_bufnr(chat.bufnr) ~= nil -- closed meanwhile: its buffer and metadata are gone
       if ok then
         require("codecompanion.interactions.chat.acp.commands").link_buffer_to_session(chat.bufnr, conn.session_id)
         chat._loaded = { updates = updates, title = session.title, draft = opts.draft }
@@ -1487,6 +1488,9 @@ local function restore_chats(open_default)
           { show = entry.visible, draft = entry.draft, verify = true },
           function(ok, why)
             loading = loading - 1
+            if not chat_by_bufnr(chat.bufnr) then -- closed while it loaded: nothing to restore into
+              return progress()
+            end
             restored = restored + (ok and 1 or 0)
             if why == "no_start" then
               failed = failed + 1 -- keep _restoring: the record must survive an agent that didn't start
