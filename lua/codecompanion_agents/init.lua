@@ -790,6 +790,8 @@ local function load_into(chat, session, opts, on_done)
       end
     end
     local updates = {}
+    -- closed during the listing: its agent is going away, and a load would only fail with an error
+    ok = ok and chat_by_bufnr(chat.bufnr) ~= nil
     if ok then
       ok = conn:load_session(session.sessionId, {
         on_session_update = function(update, o)
@@ -835,6 +837,29 @@ local function open_session(item, opts, on_done)
   local chat = chat_for(item.agent.name, listers[item.agent.name])
   if opts.show ~= false then
     show_chat(chat)
+  end
+  -- a chat closed while it loads kills its agent mid-request, and CodeCompanion's load may then never
+  -- return: end at the close instead, once
+  if on_done then
+    local done, closed = on_done, nil
+    on_done = function(...)
+      if done then
+        local finish = done
+        done = nil
+        pcall(vim.api.nvim_del_autocmd, closed)
+        finish(...)
+      end
+    end
+    closed = vim.api.nvim_create_autocmd("User", {
+      pattern = "CodeCompanionChatClosed",
+      callback = function(ev)
+        if ev.data and ev.data.bufnr == chat.bufnr then
+          vim.schedule(function()
+            on_done(false)
+          end)
+        end
+      end,
+    })
   end
   local function load()
     load_into(chat, item.session, opts, on_done)

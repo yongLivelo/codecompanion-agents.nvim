@@ -141,21 +141,38 @@ end)
 vim.fn.writefile({ tostring(loads) }, vim.env.OUT)
 vim.cmd("qa!")
 LUA
-# closing a chat while its saved session still loads: no error, and the restore toast still says done
+# closing a chat while its saved session still loads: no error, and the restore toast still says done.
+# CLOSE_AT: the request the close lands in. A listing that then fails (as on a dying agent) must not
+# go on to load; a load whose agent is killed mid-replay (a long session) may never return.
 cat >"$work/closemid.lua" <<'LUA'
-local msgs = {}
-vim.notify = function(msg, _, o)
+local msgs, errors = {}, {}
+vim.notify = function(msg, level, o)
   if o and o.id == "codecompanion_restore" then table.insert(msgs, (msg:gsub("\n", "|"))) end
+  if level == vim.log.levels.ERROR then table.insert(errors, msg) end
 end
 vim.v.errmsg = ""
+require("codecompanion")
+local C = require("codecompanion.acp")
+local rpc = C.send_rpc_request
+C.send_rpc_request = function(self, o)
+  if o.method == "session/list" or o.method == "session/load" then
+    local chat = require("codecompanion").last_chat()
+    if o.method == vim.env.CLOSE_AT and chat and chat.acp_connection == self then
+      -- the load: never answered (a long replay); the listing: fails, as on a dying agent
+      require("codecompanion.utils.async").wait(function(resume)
+        vim.schedule(function()
+          chat:close()
+          if o.method == "session/list" then resume() end
+        end)
+      end)
+    end
+    if o.method == "session/list" then return nil end -- (also so the load is tried)
+  end
+  return rpc(self, o)
+end
 vim.cmd("CodeCompanionRestore")
-vim.wait(20000, function()
-  local chat = require("codecompanion").last_chat()
-  return chat and chat._loading
-end)
-require("codecompanion").last_chat():close()
 vim.wait(8000, function() return msgs[#msgs] and msgs[#msgs]:find("^Restored") ~= nil end)
-vim.fn.writefile({ vim.v.errmsg, msgs[#msgs] or "" }, vim.env.OUT)
+vim.fn.writefile({ vim.v.errmsg .. table.concat(errors, "|"), msgs[#msgs] or "" }, vim.env.OUT)
 vim.cmd("qa!")
 LUA
 # a saved session open again (as from <leader>as) in a Neovim that never restored is saved once, with
@@ -259,8 +276,10 @@ OUT="$work/out2" timeout 60 env -u TMUX nvim --headless -u "$repo/tests/init.lua
 SUB="$work/sub" timeout 60 env -u TMUX nvim --headless -u "$repo/tests/init.lua" -c "luafile $work/cdquit.lua" >/dev/null 2>&1
 (cd "$work/gone" && OUT="$work/out3" timeout 60 env -u TMUX nvim --headless -u "$repo/tests/init.lua" -c "luafile $work/vanished.lua" >/dev/null 2>&1)
 echo '[{"agent":"opencode","sessionId":"ses_doesnotexist","title":"Gone","visible":true,"draft":"keep me"}]' >"$gone_record"
-(cd "$work/gone" && OUT="$work/out6" timeout 60 env -u TMUX nvim --headless -u "$repo/tests/init.lua" -c "luafile $work/closemid.lua" >/dev/null 2>&1)
-echo '[{"agent":"opencode","sessionId":"ses_doesnotexist","title":"Gone","visible":true,"draft":"keep me"}]' >"$gone_record"
+for at in session/list session/load; do
+  (cd "$work/gone" && CLOSE_AT=$at OUT="$work/out6${at#session/}" timeout 60 env -u TMUX nvim --headless -u "$repo/tests/init.lua" -c "luafile $work/closemid.lua" >/dev/null 2>&1)
+  echo '[{"agent":"opencode","sessionId":"ses_doesnotexist","title":"Gone","visible":true,"draft":"keep me"}]' >"$gone_record"
+done
 (cd "$work/gone" && OUT="$work/out4" timeout 60 env -u TMUX nvim --headless -u "$repo/tests/init.lua" -c "luafile $work/listfail.lua" >/dev/null 2>&1)
 (cd "$work/twin" && RECORD="$twin_record" timeout 60 env -u TMUX nvim --headless -u "$repo/tests/init.lua" -c "luafile $work/twin.lua" >/dev/null 2>&1)
 # the other Neovim is saving: it holds the lock and has read the record (before this one quits)
@@ -277,7 +296,8 @@ wait
 mapfile -t gone <"$work/out3" 2>/dev/null
 mapfile -t listfail <"$work/out4" 2>/dev/null
 mapfile -t quitload <"$work/out5" 2>/dev/null
-mapfile -t closemid <"$work/out6" 2>/dev/null
+mapfile -t closelist <"$work/out6list" 2>/dev/null
+mapfile -t closeload <"$work/out6load" 2>/dev/null
 mapfile -t got <"$work/out" 2>/dev/null
 mapfile -t again <"$work/out2" 2>/dev/null
 source "$repo/tests/lib.sh"
@@ -302,8 +322,10 @@ esac
 check "0" "${gone[0]:-}" 'a vanished saved session gives no error'
 check "keep me" "${gone[1]:-}" 'its unsent prompt is still put back'
 check '[{"agent":"opencode","draft":"keep me","visible":true}]' "$(python3 -c 'import json,sys; print(json.dumps(json.load(open(sys.argv[1])), sort_keys=True, separators=(",", ":")))' "$gone_record" 2>/dev/null)" 'the record keeps the draft and drops the session'
-check "" "${closemid[0]-missing}" 'closing a chat while its saved session loads gives no error'
-check "Restored 0 AI chat(s)" "${closemid[1]:-}" 'and the restore toast still finishes'
+check "" "${closelist[0]-missing}" 'closing a chat while its saved session is looked up gives no error'
+check "Restored 0 AI chat(s)" "${closelist[1]:-}" 'and the restore toast still finishes'
+check "" "${closeload[0]-missing}" 'closing a chat while its saved session replays gives no error'
+check "Restored 0 AI chat(s)" "${closeload[1]:-}" 'and the restore toast finishes although the load never returns'
 check "1" "${listfail[0]:-}" 'a failed session listing still tries the load instead of dropping the session'
 check "" "${quitload[0]-missing}" 'quitting while a saved session loads does not delete that session'
 check '[["ses_saved","new draft"]]' "$(python3 -c 'import json,sys; print(json.dumps([[e.get("sessionId"), e.get("draft")] for e in json.load(open(sys.argv[1]))], separators=(",", ":")))' "$reopen_record" 2>/dev/null)" \
