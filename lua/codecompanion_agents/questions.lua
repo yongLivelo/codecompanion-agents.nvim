@@ -5,7 +5,7 @@
 local M = {}
 
 -- vim.ui popups draw the prompt as a one-line title cut at the popup's width: while one is open,
--- show a long question (and long choices) in full, wrapped, in a float at the bottom of the screen
+-- show a long question in full, wrapped, in a float at the bottom of the screen
 local function long(text)
   return vim.api.nvim_strwidth(text) > 50 or text:find("\n") ~= nil
 end
@@ -63,33 +63,13 @@ local function with_question(question, on_choice)
   end
 end
 
-local function option_lines(options, custom)
-  local lines = {}
-  for i, o in ipairs(options) do
-    local line = ("  %d. %s"):format(i, o.label)
-    if o.desc and o.desc ~= o.label then
-      line = line .. " — " .. o.desc
-    end
-    table.insert(lines, line)
-  end
-  if custom then
-    table.insert(lines, "  " .. (#lines + 1) .. ". Type my own answer")
-  end
-  return lines
-end
+-- snacks picker shows each item as one line; wrap so long answers don't overflow the popup
+local select_opts = {
+  snacks = { win = { list = { wo = { wrap = true, linebreak = true } } } },
+}
 
--- the float's text: the question, plus every answer in full when the question or an answer is too
--- long for the picker
-local function question_text(prompt, options, custom)
-  local lines = option_lines(options, custom)
-  local limit = math.max(math.floor(vim.o.columns * 0.5), 30)
-  local cut = vim.iter(lines):any(function(line)
-    return vim.api.nvim_strwidth(line) > limit or line:find("\n") ~= nil
-  end)
-  if #options == 0 or not (long(prompt) or cut) then
-    return prompt
-  end
-  return table.concat(vim.list_extend({ prompt, "", "Answers:" }, lines), "\n")
+local function select(items, opts, on_choice)
+  return vim.ui.select(items, vim.tbl_extend("force", opts, select_opts), on_choice)
 end
 
 -- JSON null (vim.NIL) anywhere in the request (a description, `required`…) reads as absent
@@ -209,16 +189,15 @@ function M.answer(params, reply)
       if custom then
         table.insert(items, { own = true, label = "✎ Type my own answer" })
       end
-      local q = question_text(prompt, options, custom)
-      return vim.ui.select(
+      return select(
         items,
         { prompt = title(prompt), format_item = label },
-        with_question(q, function(choice)
+        with_question(prompt, function(choice)
           if not choice then
             return reply({ action = "cancel" })
           end
           if choice.own then
-            return own_answer(key, nil, q, ask)
+            return own_answer(key, nil, prompt, ask)
           end
           content[key] = choice.value
           ask()
@@ -227,7 +206,6 @@ function M.answer(params, reply)
     end
 
     local picked = {}
-    local q = question_text(prompt, options, custom)
     local function pick()
       local items = {}
       for _, o in ipairs(options) do
@@ -237,10 +215,10 @@ function M.answer(params, reply)
         table.insert(items, { own = true, label = "✎ Type my own answer" })
       end
       table.insert(items, { done = true, label = "✔ Done" })
-      vim.ui.select(
+      select(
         items,
         { prompt = title(prompt) .. " (pick several, then Done)", format_item = label },
-        with_question(q, function(choice)
+        with_question(prompt, function(choice)
           if not choice then
             return reply({ action = "cancel" })
           end
@@ -256,7 +234,7 @@ function M.answer(params, reply)
           end
           content[key] = values
           if choice.own then
-            return own_answer(key, values, q, ask)
+            return own_answer(key, values, prompt, ask)
           end
           ask()
         end)
