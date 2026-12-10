@@ -330,10 +330,12 @@ function _G.codecompanion_agent_bar()
   local parts = {}
   for n, chat in ipairs(numbered_chats()) do
     local title = chat.title and (" · " .. vim.fn.strcharpart(chat.title, 0, 18)) or ""
-    local item = (" %d %s%s%s "):format(
+    local cwd = chat.acp_connection and chat.acp_connection._cwd
+    local item = (" %d %s%s%s%s "):format(
       n,
       chat.adapter.formatted_name,
       title,
+      cwd and (" 󰉋 " .. vim.fn.fnamemodify(cwd, ":t")) or "",
       (chat.current_request or chat._turn_in_progress) and " ●" or ""
     )
     table.insert(parts, (chat.bufnr == shown and "%#TabLineSel#" or "%#TabLine#") .. item:gsub("%%", "%%%%"))
