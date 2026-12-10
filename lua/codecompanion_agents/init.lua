@@ -37,14 +37,24 @@ local function pick_agent(on_pick)
   end)
 end
 
+-- When the chat sets the window's workmux status itself (status = "workmux", in tmux, workmux
+-- installed: the same check as workmux() below), shims/workmux goes first on the agents' PATH: it
+-- mutes the status calls of their own workmux hooks, which would fight it
+local shims = vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":p:h:h:h") .. "/shims"
+local function agent_path()
+  local muted = config.status == "workmux" and vim.env.TMUX and vim.fn.executable("workmux") == 1
+  return muted and (shims .. ":" .. vim.env.PATH) or vim.env.PATH
+end
+
 -- Advertise form/url elicitation so agents ask their multiple-choice questions through
--- answer_elicitation() (Claude even disables AskUserQuestion without it), and add agent_env.
+-- answer_elicitation() (Claude even disables AskUserQuestion without it), and add agent_path and
+-- agent_env.
 -- codecompanion_opts() wraps its adapters in this; wrap your own ACP adapters in it too.
 function M.adapter(adapter)
   adapter.parameters = adapter.parameters or {}
   adapter.parameters.clientCapabilities = adapter.parameters.clientCapabilities or {}
   adapter.parameters.clientCapabilities.elicitation = { form = vim.empty_dict(), url = vim.empty_dict() }
-  adapter.env = vim.tbl_extend("force", adapter.env or {}, config.agent_env)
+  adapter.env = vim.tbl_extend("force", adapter.env or {}, { PATH = agent_path }, config.agent_env)
   return adapter
 end
 
@@ -65,7 +75,8 @@ end
 
 -- Alerts for chats in Neovim: a desktop notification through notify_cmd while Neovim is unfocused
 -- (as OpenCode's TUI does), and the chat's status (working / waiting / done) to config.status, e.g.
--- workmux's sidebar and dashboard. Silence the agents' own notify and status hooks in their adapter env.
+-- workmux's sidebar and dashboard. Silence the agents' own notify hooks in agent_env (their workmux
+-- status hooks are muted by agent_path()).
 local focused, busy, registered = true, {}, false
 -- status nil only registers this window as an agent (done when the first chat opens)
 local function workmux(status)

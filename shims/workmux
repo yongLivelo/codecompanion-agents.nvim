@@ -1,0 +1,16 @@
+#!/bin/sh
+# First on PATH for the agents this plugin starts while status = "workmux": the chat sets its tmux
+# window's workmux status itself, so the agents' own workmux hooks (as `workmux setup` writes them)
+# must do nothing there. Any other workmux command goes to the real one.
+case "${1-}" in
+set-window-status | register-agent) exit 0 ;;
+esac
+# skip this script by comparing files, not folders: the folder may be on PATH through a symlink
+self=$(readlink -f -- "$0")
+IFS=:
+for dir in $PATH; do
+	[ "$(readlink -f -- "$dir/workmux" 2>/dev/null)" = "$self" ] && continue
+	[ -x "$dir/workmux" ] && exec "$dir/workmux" "$@"
+done
+echo "workmux: not found on PATH" >&2
+exit 127

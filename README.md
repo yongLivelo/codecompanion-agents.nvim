@@ -13,7 +13,7 @@ Needs Neovim 0.11+, CodeCompanion `^20`, [snacks.nvim](https://github.com/folke/
 - **Saved chats**: on quit (or with persistence.nvim's session), each used chat's agent, session and unsent draft go to `stdpath("state")/codecompanion-chats/<cwd>.json`. `toggle()` the first time, `:CodeCompanionRestore`, or loading the persistence session reopens them. A Neovim replaces only the entries it reopened itself, so a side chat, a `:cd` before quitting, or a second Neovim on the same folder never drops another's chats.
 - **Questions and permissions**: agent `elicitation/create` questions open as popups (wrap each adapter in `adapter()` so agents know they can ask), and permission requests offer a popup next to CodeCompanion's `g1`..`g4` keys.
 - **Usage limit**: a turn that fails on a usage limit gets "continue" a minute after the reset, unless you write in that chat first. The time is read from the error as local time (Claude's "…limit · resets 7pm" or "resets Dec 9, 3am", Codex's "…try again at 3:45 PM."); a limit that gives no time (agy's) is retried every 30 min.
-- **Alerts**: a spinner toast while an agent works; when a turn ends or needs input and Neovim is not on screen (tmux-aware, an SSH client doesn't count), it runs `notify_cmd AGENT MESSAGE CWD`; with `status = "workmux"` (the default), in tmux with workmux installed, it sets the window's workmux status.
+- **Alerts**: a spinner toast while an agent works; when a turn ends or needs input and Neovim is not on screen (tmux-aware, an SSH client doesn't count), it runs `notify_cmd AGENT MESSAGE CWD`; with `status = "workmux"` (the default), in tmux with workmux installed, it sets the window's workmux status; the agents then get a `workmux` first on their `PATH` that mutes their own workmux hooks' status calls (as `workmux setup` writes them), so they don't fight it.
 - **Housekeeping**: an unused chat's empty session is deleted on quit and when `/resume` loads another; open buffers reload (`checktime`) when a turn finishes; `status()` is a lualine component (agent, session title, folder the agent works in).
 
 ## Install (lazy.nvim)
@@ -86,7 +86,7 @@ Call `require("codecompanion_agents").setup(opts)` at startup, then
 | --- | --- |
 | `setup(opts)` | autocmds, `:CodeCompanionZoom`, `:CodeCompanionRestore`; call at startup |
 | `patch()` | hooks into CodeCompanion; call right after `require("codecompanion").setup()` |
-| `adapter(a)` | adds form/url elicitation and `agent_env` to an ACP adapter |
+| `adapter(a)` | adds form/url elicitation, the workmux shim on `PATH` and `agent_env` to an ACP adapter |
 | `codecompanion_opts()` | the default CodeCompanion options (four adapters, prompt split, triggers, chat keymaps) |
 | `toggle()` | toggle the chat; with none open, reopen this folder's saved chats (or a new one) |
 | `new_chat_with_agent()` | pick an agent, open a new chat |
