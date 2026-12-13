@@ -2,11 +2,11 @@
 
 Extras for [CodeCompanion](https://github.com/olimorris/codecompanion.nvim) (v20) when you chat with ACP agents (OpenCode, Claude Code, Antigravity `agy`, Codex): several chats at once, one session picker for all agents, chats that survive a restart, popups for questions and permissions, and "continue" after a usage limit.
 
-Needs Neovim 0.11+, CodeCompanion `^20`, [snacks.nvim](https://github.com/folke/snacks.nvim) (pickers and toasts) and `fd`. Optional: [blink.cmp](https://github.com/saghen/blink.cmp) for `@` file completion, lualine, render-markdown, persistence.nvim (LazyVim's sessions), workmux. Set up for [lazy.nvim](https://github.com/folke/lazy.nvim).
+Needs Neovim 0.11+, CodeCompanion `^20`, [snacks.nvim](https://github.com/folke/snacks.nvim) (pickers and toasts) and `fd`. Optional: [blink.cmp](https://github.com/saghen/blink.cmp) for `@` file completion, lualine, render-markdown, persistence.nvim (LazyVim's sessions), workmux, `sqlite3` (deleting agy sessions). Set up for [lazy.nvim](https://github.com/folke/lazy.nvim).
 
 ## Features
 
-- **Session picker** (`sessions(true)`): every agent's sessions for `:pwd`, also ones started in the agent's own TUI, times in local time. Type to filter (agent, title, date, "open"), `<Tab>` selects several, `<CR>` opens them (the first is shown), `<C-x>` closes the open ones, `<C-d>` deletes them. `sessions(false)` lists only the open chats. Sessions load in the background, so Neovim stays usable while a long history is drawn.
+- **Session picker** (`sessions(true)`): every agent's sessions for `:pwd`, also ones started in the agent's own TUI, times in local time. Type to filter (agent, title, date, "open"), `<Tab>` selects several, `<CR>` opens them (the first is shown), `<C-x>` closes the open ones, `<C-d>` deletes them. agy can't delete over ACP, so its sessions are deleted the way its own delete (F4 in its `/resume`) does it: the conversation's files in `~/.gemini/antigravity-cli` and its rows in `conversation_summaries.db` (needs `sqlite3`); refused while an agy process still has that session open. `sessions(false)` lists only the open chats. Sessions load in the background, so Neovim stays usable while a long history is drawn.
 - **Several chats**: with two or more open, a numbered agent bar on the chat window lists them (`●` while one works; `toggle_bar()` hides it). `jump(n)` shows chat n; in a chat, `<C-^>` flips to the previous chat and `]a`/`[a` cycle (chat buffers only). `zoom()` (`:CodeCompanionZoom`) puts the chat and its prompt alone in a tab, and back.
 - **Prompt**: `<C-p>`/`<C-n>` jump between answers in the history, or recall your earlier prompts in an empty prompt. `find_prompt()` fuzzy-finds a prompt you sent. `Esc` `Esc` stops the agent. A prompt queued while the agent works shows in the prompt window's bar.
 - **`@` files and folders** (blink.cmp source `codecompanion_agents.chat_files`): inserts `[@path](path)`. A folder link attaches every text file under it (fd, so `.gitignore` applies), refused over 2000 files or 400 KB.
@@ -102,6 +102,6 @@ bash tests/modules.sh   # plain modules, no plugins or agent, under a second
 bash tests/chats.sh     # …and the other tests/*.sh: end to end in headless Neovim
 ```
 
-Each file starts with a comment listing what it checks and prints `ok: …`, or a `FAIL:` line per broken check and exits non-zero. The end-to-end ones run `nvim -u tests/init.lua`, a minimal config that loads this repo plus CodeCompanion, plenary, nvim-treesitter and snacks.nvim from your lazy.nvim folder (`LAZY_DIR`, default `~/.local/share/nvim/lazy`); `chats`, `limit` and `sessions` need `opencode` installed. They never touch real state: saved chats live in a temp `XDG_STATE_HOME`, and they run without `$TMUX`.
+Each file starts with a comment listing what it checks and prints `ok: …`, or a `FAIL:` line per broken check and exits non-zero. The end-to-end ones run `nvim -u tests/init.lua`, a minimal config that loads this repo plus CodeCompanion, plenary, nvim-treesitter and snacks.nvim from your lazy.nvim folder (`LAZY_DIR`, default `~/.local/share/nvim/lazy`); `chats`, `limit` and `sessions` need `opencode` installed. `agy` needs `sqlite3` (a fake agy store, no agy). They never touch real state: saved chats live in a temp `XDG_STATE_HOME`, and they run without `$TMUX`.
 
 Lua is formatted with stylua (`stylua.toml`).

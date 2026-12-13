@@ -230,6 +230,68 @@ local function get_lister(name)
   end
 end
 
+-- agy can't delete over ACP. Its own delete (F4 in its /resume picker) removes the conversation's
+-- database, brain/ folder and annotations file and its rows in conversation_summaries.db (summary,
+-- parent link, search index), and keeps its presence lock and metadata cache entry: do the same.
+-- Refused while an agy process has the conversation open (it would write it back).
+-- shortcut: agy 1.5.7's store (~/.gemini/antigravity-cli); compare with what F4 removes if agy changes it.
+local function delete_agy(id)
+  if #id ~= 36 or not id:match("^%x+%-%x+%-%x+%-%x+%-%x+$") then -- a UUID: safe in the path and SQL
+    return "failed"
+  end
+  local dir = vim.fs.normalize("~/.gemini/antigravity-cli")
+  local db = dir .. "/conversations/" .. id .. ".db"
+  for pid in vim.fs.dir("/proc") do
+    if pid:match("^%d+$") then
+      for fd in vim.fs.dir("/proc/" .. pid .. "/fd") do
+        local target = vim.uv.fs_readlink("/proc/" .. pid .. "/fd/" .. fd)
+        if target and vim.startswith(target, db) then
+          return "in_use"
+        end
+      end
+    end
+  end
+  local where = ("WHERE conversation_id = '%s'"):format(id)
+  local sql = ("BEGIN; DELETE FROM conversation_summaries %s; DELETE FROM conversation_parents %s; DELETE FROM conversations_fts %s; COMMIT;"):format(
+    where,
+    where,
+    where
+  )
+  local ok, r = pcall(function()
+    return vim.system({ "sqlite3", "-cmd", ".timeout 5000", dir .. "/conversation_summaries.db", sql }):wait()
+  end)
+  if not ok or r.code ~= 0 then
+    return "failed"
+  end
+  for _, f in ipairs({
+    db,
+    db .. "-wal",
+    db .. "-shm",
+    dir .. "/brain/" .. id,
+    dir .. "/annotations/" .. id .. ".pbtxt",
+  }) do
+    vim.fs.rm(f, { recursive = true, force = true })
+  end
+  return "ok"
+end
+
+-- Delete a session: session/delete to its agent, or agy's files. Call from a coroutine.
+-- "ok", "failed", "in_use" (agy has it open), "unsupported" (no delete over ACP) or "no_start".
+local function delete_session(name, id)
+  if name == "agy" then
+    return delete_agy(id)
+  end
+  local conn = get_lister(name)
+  if not conn then
+    return "no_start"
+  end
+  if not can_delete(conn) then
+    return "unsupported"
+  end
+  local done = conn:send_rpc_request({ method = "session/delete", params = { sessionId = id }, timeout = 10000 })
+  return done ~= nil and "ok" or "failed"
+end
+
 local function warm_listers()
   for _, agent in ipairs(config.agents) do
     if agent_available(agent.name) and not listers[agent.name] then
@@ -1122,18 +1184,15 @@ local function session_picker(all)
                   return session_picker(all)
                 end
                 require("codecompanion.utils.async").sync(function()
-                  local deleted, unsupported = 0, {}
+                  local deleted, unsupported, in_use = 0, {}, {}
                   for _, item in ipairs(doomed) do
-                    local conn = get_lister(item.agent)
-                    if conn and can_delete(conn) then
-                      local done = conn:send_rpc_request({
-                        method = "session/delete",
-                        params = { sessionId = item.sessionId },
-                        timeout = 10000,
-                      })
-                      deleted = deleted + (done ~= nil and 1 or 0)
-                    elseif conn then
+                    local result = delete_session(item.agent, item.sessionId)
+                    if result == "ok" then
+                      deleted = deleted + 1
+                    elseif result == "unsupported" then
                       unsupported[item.agent] = item.label -- by agent: open chats and listed ones label it differently
+                    elseif result == "in_use" then
+                      table.insert(in_use, item.title)
                     end
                   end
                   vim.schedule(function()
@@ -1142,6 +1201,9 @@ local function session_picker(all)
                       or ("\n%s can't delete sessions over ACP; delete them in its own TUI"):format(
                         table.concat(names, ", ")
                       )
+                    if #in_use > 0 then
+                      why = why .. ("\nagy still has %s open; quit it there first"):format(table.concat(in_use, ", "))
+                    end
                     vim.notify(
                       ("Deleted %d of %d session(s)"):format(deleted + #fresh, #all_items) .. why,
                       deleted == #doomed and vim.log.levels.INFO or vim.log.levels.WARN,
