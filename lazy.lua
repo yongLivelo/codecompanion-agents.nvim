@@ -28,7 +28,13 @@ return {
         desc = "Toggle AI chat",
       },
       { "<leader>aa", "<cmd>CodeCompanionChat Add<cr>", mode = "x", desc = "Add selection to AI chat" },
-      { "<leader>an", "<cmd>CodeCompanionChat<cr>", desc = "New AI chat" },
+      {
+        "<leader>an",
+        function()
+          agents().new_chat()
+        end,
+        desc = "New AI chat (replaces the open one)",
+      },
       {
         "<leader>ah",
         function()
@@ -39,23 +45,9 @@ return {
       {
         "<leader>as",
         function()
-          agents().sessions(true)
+          agents().sessions()
         end,
         desc = "AI sessions (open / close / delete)",
-      },
-      {
-        "<leader>ao",
-        function()
-          agents().sessions(false)
-        end,
-        desc = "Open AI chats",
-      },
-      {
-        "<leader>ab",
-        function()
-          agents().toggle_bar()
-        end,
-        desc = "Toggle AI agent bar",
       },
       {
         "<leader>af",
@@ -72,15 +64,6 @@ return {
         end,
         desc = "Zoom AI chat (toggle)",
       },
-      unpack(vim.tbl_map(function(n)
-        return {
-          "<leader>a" .. n,
-          function()
-            agents().jump(n)
-          end,
-          desc = "AI chat " .. n,
-        }
-      end, { 1, 2, 3, 4, 5, 6, 7, 8, 9 })),
     },
     -- your opts win, whichever order lazy.nvim merges them in
     opts = function(_, opts)

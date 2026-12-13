@@ -1,11 +1,12 @@
 #!/bin/bash
 
-# CodeCompanion chat switching (lua/codecompanion_agents/init.lua) in headless Neovim:
-# the agent bar (only while two chats are open), <C-^>, <leader>a1 and ]a between chats, the zoom
-# tab (:CodeCompanionZoom in and out), a saved session the agent no longer has (skipped without an
-# error, its draft kept; still loaded when the session listing fails), and an unsent prompt saved on
-# quit and put back by <leader>ac in a fresh Neovim, also after a side chat with its own unsent
-# prompt in a Neovim that never restored (both come back), and that a :cd before quitting leaves
+# CodeCompanion chats (lua/codecompanion_agents/init.lua) in headless Neovim: one chat per Neovim
+# (a new chat replaces an unused one in its window, no bar; one with an unsent prompt or a turn in
+# progress refuses it), the zoom tab (:CodeCompanionZoom in and out), a saved session the agent no
+# longer has (skipped without an error, its draft kept; still loaded when the session listing
+# fails), and an unsent prompt saved on quit and put back by <leader>ac in a fresh Neovim, also
+# after a side chat with its own unsent prompt in a Neovim that never restored (the shown one comes
+# back, the side one stays saved), and that a :cd before quitting leaves
 # the other folder's saved chats alone, and that a chat another Neovim (which restored the same
 # folder too) saved meanwhile is kept, also when both quit at the same moment, and that quitting
 # while a saved session still loads doesn't delete it as an unused chat's empty session, and that
@@ -30,52 +31,47 @@ trap 'rm -rf -- "$work"' EXIT
 mkdir -p "$work/project" "$work/state"
 
 cat >"$work/switch.lua" <<'LUA'
-vim.notify = function() end
+local warns = {}
+vim.notify = function(msg, level)
+  if level == vim.log.levels.WARN then table.insert(warns, msg) end
+end
 local out = {}
 local function key(k) vim.api.nvim_feedkeys(vim.keycode(k), "mx", false) end
-local function bar()
-  local win = require("codecompanion").last_chat().ui.winnr
-  local wb = vim.wo[win].winbar
-  vim.g.statusline_winid = win -- set by a real redraw, not by nvim_eval_statusline
-  return wb ~= "" and vim.api.nvim_eval_statusline(wb, { winid = win, use_winbar = true }).str or ""
-end
+local function open() return require("codecompanion.interactions.chat").buf_get_chat() end
 vim.cmd("vsplit") -- a code window beside the chat, as in normal use
 vim.cmd("CodeCompanionChat adapter=opencode")
 local first = require("codecompanion").last_chat()
-table.insert(out, "[" .. vim.wo[first.ui.winnr].winbar .. "]") -- one chat: no bar
+-- a second chat replaces an unused one, in its window, with no bar
 vim.cmd("CodeCompanionChat adapter=opencode")
 local second = require("codecompanion").last_chat()
+vim.wait(3000, function() return #open() == 1 end)
+table.insert(out, ("%d open, %s, [%s]"):format(#open(), open()[1] and open()[1].chat == second and "second" or "first",
+  second.ui:is_visible() and vim.wo[second.ui.winnr].winbar or "hidden"))
+-- an unsent prompt keeps the chat: a new one (from any command) is refused
+vim.api.nvim_buf_set_lines(second.ui.input.bufnr, 0, -1, false, { "half-written", "question" })
+vim.cmd("CodeCompanionChat adapter=opencode")
+vim.wait(3000, function() return #open() == 1 end)
+table.insert(out, ("%d open, %s, %s"):format(#open(), open()[1] and open()[1].chat == second and "second" or "other", warns[#warns] or ""))
+-- a turn in progress keeps it too: <leader>an refuses before making a chat
+warns = {}
+second._turn_in_progress = true
+vim.cmd("wincmd t")
+key(" an")
+table.insert(out, ("%d open, %s"):format(#open(), warns[#warns] or ""))
+second._turn_in_progress = nil
 local function shown()
   for _, w in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
-    local b = vim.api.nvim_win_get_buf(w)
-    if b == first.bufnr then return "first" elseif b == second.bufnr then return "second" end
+    if vim.api.nvim_win_get_buf(w) == second.bufnr then return "second" end
   end
   return "none"
 end
-table.insert(out, (bar():gsub("%s+$", "")))
 vim.api.nvim_set_current_win(second.ui.winnr)
-key("<C-^>")
-table.insert(out, shown())
-vim.api.nvim_set_current_win(first.ui.winnr)
-key("<C-^>")
-table.insert(out, shown())
-vim.cmd("wincmd t")
-key(" a1")
-table.insert(out, shown())
-vim.api.nvim_set_current_win(first.ui.winnr)
-key("]a")
-table.insert(out, shown())
 -- zoom in: the chat alone in a new tab; zoom out: back in the first tab's pane
 vim.cmd("CodeCompanionZoom")
 table.insert(out, ("%d tabs, %d windows, %s"):format(#vim.api.nvim_list_tabpages(), #vim.api.nvim_tabpage_list_wins(0), shown()))
 vim.cmd("CodeCompanionZoom")
 table.insert(out, ("%d tabs, %d windows, %s"):format(#vim.api.nvim_list_tabpages(), #vim.api.nvim_tabpage_list_wins(0), shown()))
--- an unsent prompt in the shown chat, saved on quit (no LazyVim session is active here)
-vim.api.nvim_buf_set_lines(second.ui.input.bufnr, 0, -1, false, { "half-written", "question" })
--- closing the other chat leaves one: the bar goes away
-first:close()
-vim.wait(500)
-table.insert(out, "[" .. vim.wo[second.ui.winnr].winbar .. "]")
+-- the unsent prompt in the shown chat is saved on quit (no LazyVim session is active here)
 vim.fn.writefile(out, vim.env.OUT)
 vim.cmd("qa!")
 LUA
@@ -92,7 +88,7 @@ LUA
 
 cat >"$work/restore.lua" <<'LUA'
 vim.notify = function() end
-vim.api.nvim_feedkeys(vim.keycode(" ac"), "mx", false) -- no chat open yet: restores the saved ones
+vim.api.nvim_feedkeys(vim.keycode(" ac"), "mx", false) -- no chat open yet: restores a saved one
 -- the unsent prompts of the open chats (sorted), and how many chats are shown
 local function drafts()
   local list, shown = {}, 0
@@ -108,7 +104,7 @@ local function drafts()
   return list, shown
 end
 vim.wait(3000, function()
-  return #drafts() == 2
+  return #drafts() == 1
 end)
 local list, shown = drafts()
 vim.fn.writefile({ table.concat(list, ";"), tostring(shown) }, vim.env.OUT)
@@ -415,6 +411,7 @@ echo '[{"agent":"opencode","visible":true,"draft":"lock draft"}]' >"$lock_record
 notitle_record="$work/state/nvim/codecompanion-chats/$(printf %s "$work/notitle" | tr '/' '%').json"
 echo '[{"agent":"opencode","sessionId":"ses_untitled","visible":false}]' >"$notitle_record"
 crash_record="$work/state/nvim/codecompanion-chats/$(printf %s "$work/crash" | tr '/' '%').json"
+project_record="$work/state/nvim/codecompanion-chats/$(printf %s "$work/project" | tr '/' '%').json"
 reopen_record="$work/state/nvim/codecompanion-chats/$(printf %s "$work/reopen" | tr '/' '%').json"
 echo '[{"agent":"opencode","sessionId":"ses_saved","title":"Saved","visible":true,"draft":"old draft"}]' >"$reopen_record"
 
@@ -554,18 +551,20 @@ mapfile -t crashpage <"$work/out9page" 2>/dev/null
 mapfile -t got <"$work/out" 2>/dev/null
 mapfile -t again <"$work/out2" 2>/dev/null
 source "$repo/tests/lib.sh"
-check "[]" "${got[0]:-}" 'one chat: no agent bar'
-check " 1 OpenCode  2 OpenCode" "${got[1]:-}" 'two chats: the agent bar lists both, numbered'
-check "first" "${got[2]:-}" '<C-^> flips to the previous chat'
-check "second" "${got[3]:-}" '<C-^> again flips back'
-check "first" "${got[4]:-}" '<leader>a1 shows chat 1'
-check "second" "${got[5]:-}" ']a shows the next chat'
-check "2 tabs, 2 windows, second" "${got[6]:-}" 'zoom puts the chat and its prompt alone in a new tab'
-check "1 tabs, 4 windows, second" "${got[7]:-}" 'zoom again closes that tab and shows the chat in its pane'
-check "[]" "${got[8]:-}" 'closing the other chat removes the bar'
-check "half-written|question;side question" "${again[0]:-}" \
-  'both unsent prompts are back after a restart: the saved one, and the side chat one from a Neovim that never restored'
-check "1" "${again[1]:-}" 'a restored chat is shown'
+check "1 open, second, []" "${got[0]:-}" 'a new chat replaces an unused one, in its window, with no bar'
+check "1 open, second, OpenCode has an unsent prompt: send or clear it first" "${got[1]:-}" \
+  'a chat with an unsent prompt refuses a new one (made by any command)'
+check "1 open, OpenCode is still working: stop it first (Esc Esc)" "${got[2]:-}" \
+  'a turn in progress refuses <leader>an before a chat is made'
+check "2 tabs, 2 windows, second" "${got[3]:-}" 'zoom puts the chat and its prompt alone in a new tab'
+check "1 tabs, 4 windows, second" "${got[4]:-}" 'zoom again closes that tab and shows the chat in its pane'
+check "half-written|question" "${again[0]:-}" \
+  'one chat per Neovim: the shown unsent prompt is back after a restart'
+check "1" "${again[1]:-}" 'and its chat is shown'
+case $(cat "$project_record" 2>/dev/null) in
+*'"side question"'*'"half-written\nquestion"'* | *'"half-written\nquestion"'*'"side question"'*) check yes yes 'the side chat from a Neovim that never restored stays saved' ;;
+*) check yes no 'the side chat from a Neovim that never restored stays saved' ;;
+esac
 
 case $(cat "$sub_record" 2>/dev/null) in
 *'"sub draft"'*) check yes yes ':cd then quit keeps the other folder'"'"'s saved chats' ;;

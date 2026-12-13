@@ -1,16 +1,16 @@
 # codecompanion-agents.nvim
 
-Extras for [CodeCompanion](https://github.com/olimorris/codecompanion.nvim) (v20) when you chat with ACP agents (OpenCode, Claude Code, Antigravity `agy`, Codex): several chats at once, one session picker for all agents, chats that survive a restart, popups for questions and permissions, and "continue" after a usage limit.
+Extras for [CodeCompanion](https://github.com/olimorris/codecompanion.nvim) (v20) when you chat with ACP agents (OpenCode, Claude Code, Antigravity `agy`, Codex): one chat per Neovim, one session picker for all agents, chats that survive a restart, popups for questions and permissions, and "continue" after a usage limit.
 
 Needs Neovim 0.11+, CodeCompanion `^20`, [snacks.nvim](https://github.com/folke/snacks.nvim) (pickers and toasts) and `fd`. Optional: [blink.cmp](https://github.com/saghen/blink.cmp) for `@` file completion, lualine, render-markdown, persistence.nvim (LazyVim's sessions), workmux, `sqlite3` (deleting agy sessions). Set up for [lazy.nvim](https://github.com/folke/lazy.nvim).
 
 ## Features
 
-- **Session picker** (`sessions(true)`): every agent's sessions for `:pwd`, also ones started in the agent's own TUI, times in local time. Type to filter (agent, title, date, "open"), `<Tab>` selects several, `<CR>` opens them (the first is shown), `<C-x>` closes the open ones, `<C-d>` deletes them. agy can't delete over ACP, so its sessions are deleted the way its own delete (F4 in its `/resume`) does it: the conversation's files in `~/.gemini/antigravity-cli` and its rows in `conversation_summaries.db` (needs `sqlite3`); refused while an agy process still has that session open. `sessions(false)` lists only the open chats. Sessions load in the background, so Neovim stays usable while a long history is drawn.
-- **Several chats**: with two or more open, a numbered agent bar on the chat window lists them (`●` while one works; `toggle_bar()` hides it). `jump(n)` shows chat n; in a chat, `<C-^>` flips to the previous chat and `]a`/`[a` cycle (chat buffers only). `zoom()` (`:CodeCompanionZoom`) puts the chat and its prompt alone in a tab, and back.
+- **Session picker** (`sessions()`): every agent's sessions for `:pwd`, the open chat first, also ones started in the agent's own TUI, times in local time. Type to filter (agent, title, date, "open"), `<CR>` opens the one under the cursor (replacing the open chat), `<Tab>` selects several for `<C-x>` (close the open chat) and `<C-d>` (delete them). agy can't delete over ACP, so its sessions are deleted the way its own delete (F4 in its `/resume`) does it: the conversation's files in `~/.gemini/antigravity-cli` and its rows in `conversation_summaries.db` (needs `sqlite3`); refused while an agy process still has that session open. Sessions load in the background, so Neovim stays usable while a long history is drawn.
+- **One chat per Neovim**: a new chat (`new_chat()`, `new_chat_with_agent()`, `:CodeCompanionChat`, the picker, a phone app through `open_session`) replaces the open one, whose session stays with its agent (the picker reopens it). It is refused, with a warning saying why, while the open chat is working, still loading its session, or holds an unsent prompt, so nothing is lost. A hidden new chat takes over a shown one's window without moving the cursor. Parallel work goes in another Neovim (a workmux worktree). `zoom()` (`:CodeCompanionZoom`) puts the chat and its prompt alone in a tab, and back.
 - **Prompt**: `<C-p>`/`<C-n>` jump between answers in the history, or recall your earlier prompts in an empty prompt. `find_prompt()` fuzzy-finds a prompt you sent. `Esc` `Esc` stops the agent. A prompt queued while the agent works shows in the prompt window's bar.
 - **`@` files and folders** (blink.cmp source `codecompanion_agents.chat_files`): inserts `[@path](path)`. A folder link attaches every text file under it (fd, so `.gitignore` applies), refused over 2000 files or 400 KB.
-- **Saved chats**: on quit (or with persistence.nvim's session), each used chat's agent, session and unsent draft go to `stdpath("state")/codecompanion-chats/<cwd>.json`. `toggle()` the first time, `:CodeCompanionRestore`, or loading the persistence session reopens them. A Neovim replaces only the entries it reopened itself, so a side chat, a `:cd` before quitting, or a second Neovim on the same folder never drops another's chats.
+- **Saved chats**: on quit (or with persistence.nvim's session), each used chat's agent, session and unsent draft go to `stdpath("state")/codecompanion-chats/<cwd>.json`. `toggle()` the first time, `:CodeCompanionRestore`, or loading the persistence session reopens one of them in a Neovim with no chat yet (the one that was shown, else one with a session); the others stay saved. A Neovim replaces only the entries it reopened itself, so a `:cd` before quitting or a second Neovim on the same folder never drops another's chats.
 - **Questions and permissions**: agent `elicitation/create` questions open as popups (wrap each adapter in `adapter()` so agents know they can ask), and permission requests offer a popup next to CodeCompanion's `g1`..`g4` keys.
 - **Usage limit**: a turn that fails on a usage limit gets "continue" a minute after the reset, unless you write in that chat first; a saved chat restored after a restart still gets it. The time is read from the error as local time (Claude's "…limit · resets 7pm" or "resets Dec 9, 3am", Codex's "…try again at 3:45 PM."); a limit that gives no time (agy's) is retried every 30 min.
 - **Alerts**: a spinner toast while an agent works; when a turn ends or needs input and Neovim is not on screen (tmux-aware, an SSH client doesn't count), it runs `notify_cmd AGENT MESSAGE CWD`; with `status = "workmux"` (the default), in tmux with workmux installed, it sets the window's workmux status; the agents then get a `workmux` first on their `PATH` that mutes their own workmux hooks' status calls (as `workmux setup` writes them), so they don't fight it.
@@ -26,14 +26,13 @@ That is the whole setup: the plugin's `lazy.lua` brings CodeCompanion (`^20`) wi
 
 | Key | What |
 | --- | --- |
-| `<leader>ac` | toggle the chat; the first time, reopen this folder's saved chats (or a new one) |
-| `<leader>an` / `<leader>ah` | new chat / new chat with a chosen agent |
+| `<leader>ac` | toggle the chat; the first time, reopen this folder's saved chat (or a new one) |
+| `<leader>an` / `<leader>ah` | new chat / new chat with a chosen agent (replacing the open one) |
 | `<leader>aa` (visual) | add the selection to the chat |
-| `<leader>as` / `<leader>ao` | session picker: all agents' sessions / only the open chats |
-| `<leader>a1`..`<leader>a9` | show chat N |
-| `<leader>ab` / `<leader>az` / `<leader>af` | agent bar on/off / zoom / find a prompt |
+| `<leader>as` | session picker: all agents' sessions |
+| `<leader>az` / `<leader>af` | zoom / find a prompt |
 | `<leader>ap` | CodeCompanion's action palette |
-| in a chat | `<C-p>`/`<C-n>` answers or earlier prompts, `<C-^>` previous chat, `]a`/`[a` cycle, `Esc` `Esc` stop |
+| in a chat | `<C-p>`/`<C-n>` answers or earlier prompts, `Esc` `Esc` stop |
 | in the prompt | `/` the agent's commands and skills, `@` files and folders, `\` CodeCompanion's commands, `&` its tools |
 
 ### Options
@@ -88,10 +87,10 @@ Call `require("codecompanion_agents").setup(opts)` at startup, then
 | `patch()` | hooks into CodeCompanion; call right after `require("codecompanion").setup()` |
 | `adapter(a)` | adds form/url elicitation, the workmux shim on `PATH` and `agent_env` to an ACP adapter |
 | `codecompanion_opts()` | the default CodeCompanion options (four adapters, prompt split, triggers, chat keymaps) |
-| `toggle()` | toggle the chat; with none open, reopen this folder's saved chats (or a new one) |
-| `new_chat_with_agent()` | pick an agent, open a new chat |
-| `sessions(all)` | session picker: all agents' sessions (`true`) or the open chats (`false`) |
-| `jump(n)`, `toggle_bar()`, `zoom()`, `find_prompt()` | see Features |
+| `toggle()` | toggle the chat; with none open, reopen this folder's saved chat (or a new one) |
+| `new_chat(adapter?)` / `new_chat_with_agent()` | a new chat (replacing the open one, or refused with why) / the same after picking an agent |
+| `sessions()` | session picker: all agents' sessions for `:pwd` |
+| `zoom()`, `find_prompt()` | see Features |
 | `status()` | lualine component text |
 | `chat_keymaps` | table for CodeCompanion's `interactions.chat.keymaps` |
 

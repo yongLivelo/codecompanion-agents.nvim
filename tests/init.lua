@@ -25,14 +25,5 @@ require("codecompanion").setup(agents.codecompanion_opts())
 agents.patch()
 
 vim.keymap.set("n", "<leader>ac", agents.toggle)
-vim.keymap.set("n", "<leader>as", function()
-  agents.sessions(true)
-end)
-vim.keymap.set("n", "<leader>ao", function()
-  agents.sessions(false)
-end)
-for n = 1, 9 do
-  vim.keymap.set("n", "<leader>a" .. n, function()
-    agents.jump(n)
-  end)
-end
+vim.keymap.set("n", "<leader>an", agents.new_chat)
+vim.keymap.set("n", "<leader>as", agents.sessions)
