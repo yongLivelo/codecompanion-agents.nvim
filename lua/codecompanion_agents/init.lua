@@ -859,7 +859,7 @@ local function load_into(chat, session, opts, on_done)
       -- When the listing fails, try the load: the patched load_session fails safely.
       -- every page (a saved chat can be older than the newest 500; codex-acp sends null for no more):
       -- a page that fails leaves the listing unsure, as a first page that fails does
-      local cursor, found, complete = nil, false, false
+      local cursor, found, complete, asked = nil, false, false, {}
       repeat
         local page = conn:send_rpc_request({
           method = "session/list",
@@ -872,7 +872,10 @@ local function load_into(chat, session, opts, on_done)
           end)
         cursor = page and type(page.nextCursor) == "string" and page.nextCursor or nil
         complete = page ~= nil and not cursor
-      until found or not cursor or not conn:is_ready() -- died between pages: no next page to ask for
+        -- an agent that sends a cursor again would be asked forever: the listing is then unsure
+        local again = cursor ~= nil and asked[cursor]
+        asked[cursor or ""] = true
+      until found or not cursor or again or not conn:is_ready() -- died between pages: no next page to ask for
       if found or complete then
         ok, unsure = found, false
       end

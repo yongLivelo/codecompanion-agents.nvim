@@ -16,7 +16,7 @@
 # and that an agent dying while a saved session is looked up or replayed ends the restore toast and
 # keeps the saved chat for next time, and that a prompt sent in a restoring chat before its agent
 # session exists is refused too, that a later listing page that fails keeps the saved chat instead of
-# calling it gone, and that closing the empty chat of an agent that didn't start keeps it too, and
+# calling it gone (as does an agent repeating a page's cursor, not asked forever), and that closing the empty chat of an agent that didn't start keeps it too, and
 # that an agent dying between listing pages ends the restore toast without an error, and that a
 # null entry in the saved-chats file (edited by hand) neither stops the save on quit nor drops the rest,
 # and a draft chat saved while hidden is shown by <leader>ac and keeps its draft after a killed terminal,
@@ -472,6 +472,7 @@ C.send_rpc_request = function(self, o)
   if page == 5 then
     table.insert(sessions, { sessionId = "ses_doesnotexist", cwd = o.params.cwd })
   end
+  if vim.env.SAME_CURSOR then return { sessions = sessions, nextCursor = "p1" } end -- a buggy agent's endless "next page"
   return { sessions = sessions, nextCursor = page < 5 and ("p" .. (page + 1)) or vim.NIL } -- codex-acp sends null
 end
 C.load_session = function(...) loads = loads + 1; return load(...) end
@@ -488,6 +489,8 @@ echo '[{"agent":"opencode","sessionId":"ses_doesnotexist","title":"Gone","visibl
 echo '[{"agent":"opencode","sessionId":"ses_doesnotexist","title":"Gone","visible":true,"draft":"keep me"}]' >"$gone_record"
 (cd "$work/gone" && FAIL_PAGE=3 OUT="$work/out12" timeout 60 env -u TMUX nvim --headless -u "$repo/tests/init.lua" -c "luafile $work/paged.lua" >/dev/null 2>&1)
 cp "$gone_record" "$work/out12.record"
+echo '[{"agent":"opencode","sessionId":"ses_doesnotexist","title":"Gone","visible":true,"draft":"keep me"}]' >"$gone_record"
+(cd "$work/gone" && SAME_CURSOR=1 FAIL_PAGE=99 OUT="$work/out16" timeout -k 5 60 env -u TMUX nvim --headless -u "$repo/tests/init.lua" -c "luafile $work/paged.lua" >/dev/null 2>&1)
 # a chat started in origin/ and saved after `:cd moved/`: the agents list and load a session only in
 # its own folder, so it is looked up and loaded there, and still in the record after the next quit
 cat >"$work/moved.lua" <<'LUA'
@@ -628,6 +631,8 @@ case $(cat "$work/out12.record" 2>/dev/null) in
 *'"ses_doesnotexist"'*) check yes yes 'and the saved chat is kept for next time' ;;
 *) check yes no 'and the saved chat is kept for next time' ;;
 esac
+mapfile -t samecursor <"$work/out16" 2>/dev/null
+check "1 2" "${samecursor[0]:-} ${samecursor[1]:-}" 'an agent that repeats a listing cursor is not asked forever: the load is tried'
 case $(cat "$work/out9close.record" 2>/dev/null) in
 *'"ses_crash"'*) check yes yes 'closing the chat whose agent did not start keeps the saved chat for next time' ;;
 *) check yes no 'closing the chat whose agent did not start keeps the saved chat for next time' ;;
