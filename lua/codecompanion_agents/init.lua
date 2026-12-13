@@ -1227,8 +1227,8 @@ local function continue_at(chat, at)
   local token = { at = at }
   chat._limit_wait = token
   local function check()
-    if chat._limit_wait ~= token or not chat_by_bufnr(chat.bufnr) or chat.current_request then
-      return -- you wrote in it, closed it, or it is busy
+    if chat._limit_wait ~= token or not chat_by_bufnr(chat.bufnr) then
+      return -- you wrote in it or closed it
     end
     -- a timer stops while the laptop sleeps and the clock doesn't: wait a minute at a time
     if os.time() < at then
@@ -1238,7 +1238,8 @@ local function continue_at(chat, at)
     if chat._loaded then
       render_loaded(chat)
     end
-    if chat._loading or chat._drawing then
+    -- busy with a turn the agent started itself (Claude's limit banner runs up to 2 min): wait on
+    if chat._loading or chat._drawing or chat.current_request then
       return vim.defer_fn(check, 1000)
     end
     chat._limit_wait = nil
