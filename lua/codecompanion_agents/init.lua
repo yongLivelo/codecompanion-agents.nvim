@@ -1358,6 +1358,75 @@ local function attach_folders(chat, message)
   end)
 end
 
+-- Claude Code starts a turn on its own (a background task it started ended) and streams it with no
+-- prompt open; CodeCompanion drops what comes without one. Its first message or tool call opens a
+-- turn in the chat, drawn and reported (spinner, alerts, status) like one you sent, that the turn's
+-- result ends: the only usage_update that has a cost.
+-- shortcut: Claude Code only, the one agent known to start turns and to mark their end; add another
+-- agent's end marker when it does too
+local OWN_TURN_UPDATES =
+  { agent_message_chunk = true, agent_thought_chunk = true, tool_call = true, tool_call_update = true }
+local function start_own_turn(conn)
+  local chat = conn.chat
+  if
+    conn.adapter.name ~= "claude_code"
+    or conn._loading_session
+    or not chat
+    or chat.acp_connection ~= conn
+    or chat.current_request
+    or chat._loading
+    or chat._drawing
+    or not vim.api.nvim_buf_is_valid(chat.bufnr)
+  then
+    return
+  end
+  local handler = require("codecompanion.interactions.chat.acp.handler").new(chat)
+  local turn = setmetatable({ connection = conn, handlers = {}, options = {}, _sent = true }, {
+    __index = require("codecompanion.acp.prompt_builder"),
+  })
+  turn
+    :on_message_chunk(function(content)
+      handler:handle_message_chunk(content)
+    end)
+    :on_thought_chunk(function(content)
+      handler:handle_thought_chunk(content)
+    end)
+    :on_tool_call(function(tool_call)
+      handler:process_tool_call(tool_call)
+    end)
+    :on_tool_update(function(tool_call)
+      handler:process_tool_call(tool_call)
+    end)
+    :on_permission_request(function(request)
+      chat.acp_permissions:push(request)
+    end)
+    :on_complete(function()
+      handler:handle_complete()
+    end)
+    :on_error(function(err)
+      handler:handle_error(err)
+    end)
+    :on_cancel(function()
+      chat.acp_permissions:cancel_turn_requests()
+    end)
+    :with_options({
+      bufnr = chat.bufnr,
+      interaction = "chat",
+      id = math.random(10000000),
+      adapter = { name = conn.adapter.name, formatted_name = conn.adapter.formatted_name, type = conn.adapter.type },
+    })
+  conn._active_prompt, conn._own_turn = turn, turn
+  -- no prompt of yours above it: keep it off the end of the last reply
+  chat:add_buf_message({ role = require("codecompanion.config").constants.LLM_ROLE, content = "\n\n" })
+  -- a prompt sent meanwhile is queued, as during any turn; <C-c> stops this one
+  chat.current_request = {
+    cancel = function()
+      turn:cancel()
+    end,
+  }
+  require("codecompanion.utils").fire("RequestStarted", turn.options)
+end
+
 -- Every chat creates an empty session as soon as it connects (the agent drops it again when the chat
 -- closes). Hide sessions that are open in any chat from the pickers, and when `/resume` (only allowed
 -- before the first message) loads another session, delete the chat's empty one, so resuming just switches.
@@ -1440,7 +1509,29 @@ local function patch_connection()
         answer_elicitation(self, msg)
       end)
     end
-    return handle(self, msg)
+    local update = type(msg) == "table"
+      and msg.method == "session/update"
+      and type(msg.params) == "table"
+      and msg.params.sessionId == self.session_id
+      and msg.params.update
+    local turn = self._own_turn
+    if turn and self._active_prompt ~= turn then
+      self._own_turn = nil -- ended another way (stop, the agent died)
+    elseif not self._active_prompt and type(update) == "table" and OWN_TURN_UPDATES[update.sessionUpdate] then
+      start_own_turn(self)
+    end
+    local result = handle(self, msg)
+    if
+      turn
+      and self._own_turn == turn
+      and type(update) == "table"
+      and update.sessionUpdate == "usage_update"
+      and update.cost
+    then
+      self._own_turn = nil
+      turn:handle_done("end_turn")
+    end
+    return result
   end
   -- keep the queued-prompt bar in step with the queue
   local Chat = require("codecompanion.interactions.chat")
