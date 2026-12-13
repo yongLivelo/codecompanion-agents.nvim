@@ -203,6 +203,11 @@ C.load_session = function(self, id, opts) -- a long session: many messages to dr
   self.session_id, self._loaded_session = id, true
   return true
 end
+-- each message takes a while to draw, as in a real UI: headless, all 600 fit in one slice and the
+-- draw was over before this script could see it
+local Chat = require("codecompanion.interactions.chat")
+local add = Chat.add_buf_message
+Chat.add_buf_message = function(...) vim.uv.sleep(1); return add(...) end
 vim.cmd("CodeCompanionRestore")
 local function chat() return require("codecompanion").last_chat() end
 vim.wait(20000, function() return chat() and chat()._loading end, 1)
