@@ -8,6 +8,7 @@
 # agent delete the first); their times show in local time (agents send UTC). A session opened
 # hidden (as Agent Console does) replaces the shown chat in its window without moving the cursor,
 # and is refused while that chat holds an unsent prompt. Codex logged in under $CODEX_HOME is listed.
+# A session the agent puts in another folder is left out (agy sends every folder's).
 # Runs with tests/init.lua; needs `opencode` installed.
 # usage: tests/sessions.sh
 
@@ -128,7 +129,10 @@ local C = require("codecompanion.acp")
 local rpc = C.send_rpc_request
 C.send_rpc_request = function(self, o)
   if o.method ~= "session/list" then return rpc(self, o) end
-  return { sessions = { { sessionId = "ses_null", cwd = o.params.cwd, title = vim.NIL, updatedAt = vim.NIL } }, nextCursor = vim.NIL }
+  return { sessions = {
+    { sessionId = "ses_null", cwd = o.params.cwd, title = vim.NIL, updatedAt = vim.NIL },
+    { sessionId = "ses_elsewhere", cwd = "/elsewhere", title = "Other folder" }, -- agy sends every folder's
+  }, nextCursor = vim.NIL }
 end
 require("codecompanion_agents").setup({ agents = { { name = "opencode", label = "OpenCode" }, { name = "typo", label = "Typo" } } })
 vim.v.errmsg = ""
@@ -137,7 +141,7 @@ vim.api.nvim_feedkeys(vim.keycode(" as"), "mx", false)
 local p
 vim.wait(10000, function() p = Snacks.picker.get()[1]; return p ~= nil and #p:items() > 0 end)
 local text = p and p:items()[1].text or "no picker"
-local result = { text, vim.v.errmsg, (vim.uv.now() - start) < 4000 and "fast" or "waited" }
+local result = { text, vim.v.errmsg, (vim.uv.now() - start) < 4000 and "fast" or "waited", p and #p:items() or 0 }
 -- a new chat closed while <leader>as lists it: picking it opens nothing (its session went with it)
 if p then p:close() end
 vim.cmd("CodeCompanionChat adapter=opencode")
@@ -150,7 +154,7 @@ vim.wait(300)
 vim.v.errmsg = ""
 local picked = pcall(p.action, p, "confirm")
 vim.wait(1000)
-table.insert(result, ("%s %d open %s"):format(tostring(picked), #require("codecompanion.interactions.chat").buf_get_chat(), vim.v.errmsg))
+result[5] = ("%s %d open %s"):format(tostring(picked), #require("codecompanion.interactions.chat").buf_get_chat(), vim.v.errmsg)
 vim.fn.writefile(result, vim.env.OUT)
 vim.cmd("qa!")
 LUA
@@ -218,7 +222,8 @@ check "nil 1 open; OpenCode has an unsent prompt: send or clear it first" "${got
 check " OpenCode ses_null " "${nulls[0]:-}" 'a session with a null title and time lists under its id'
 check "" "${nulls[1]-missing}" 'and gives no error, nor does an agents entry with no adapter'
 check "fast" "${nulls[2]:-}" 'the picker does not wait out the 5 s for that agent'
-check "true 0 open " "${nulls[3]:-}" 'picking a new chat closed since the picker opened opens nothing, no error'
+check "1" "${nulls[3]:-}" 'a session the agent says is in another folder is not listed'
+check "true 0 open " "${nulls[4]:-}" 'picking a new chat closed since the picker opened opens nothing, no error'
 check " Codex Codex chat " "${codex[0]:-}" 'Codex logged in under $CODEX_HOME is listed'
 # every session made in this throwaway folder goes
 mapfile -t left < <(acp session/list "$here" | grep -o '"sessionId":"[^"]*"' | cut -d'"' -f4 | sort -u)

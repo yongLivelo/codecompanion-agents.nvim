@@ -300,9 +300,10 @@ local function warm_listers()
 end
 
 -- All agents' sessions for the current :pwd (newest first), skipping the empty session of an
--- unused chat. Waits at most 5 s for a slow agent.
+-- unused chat and any session the agent says is in another folder. Waits at most 5 s for a slow agent.
 local function collect_sessions(on_done)
   local open = chats_by_session()
+  local here = vim.fs.normalize(vim.fn.getcwd())
   local items, pending, finished = {}, 0, false
   local function finish()
     if finished then
@@ -328,7 +329,9 @@ local function collect_sessions(on_done)
             end
           end
           local chat = open[s.sessionId]
-          if not chat or is_used(chat) then
+          -- agy ignores session/list's cwd and sends every folder's sessions: keep only this folder's
+          local elsewhere = type(s.cwd) == "string" and vim.fs.normalize(s.cwd) ~= here
+          if not elsewhere and (not chat or is_used(chat)) then
             table.insert(items, { agent = agent, session = s, chat = chat })
           end
         end
