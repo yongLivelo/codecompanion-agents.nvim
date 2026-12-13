@@ -1509,7 +1509,12 @@ end
 -- session for this cwd and close the chat windows (mksession would keep them as empty windows); on
 -- load, reopen those sessions as chats, showing the one that was visible.
 local function chats_file()
-  return vim.fn.stdpath("state") .. "/codecompanion-chats/" .. vim.fn.getcwd():gsub("[/\\:]", "%%") .. ".json"
+  local cwd = vim.fn.getcwd()
+  -- separators become "%": a folder whose name has "%" (or, outside Windows, "\" or ":") gets a hash
+  -- too, else a%b and a/b would share one record
+  local own = cwd:find(vim.fn.has("win32") == 1 and "%%" or "[%%\\:]")
+  local name = cwd:gsub("[/\\:]", "%%") .. (own and ("-" .. vim.fn.sha256(cwd):sub(1, 16)) or "")
+  return vim.fn.stdpath("state") .. "/codecompanion-chats/" .. name .. ".json"
 end
 
 -- the saved entries, and whether the file is there but unreadable (cut off, edited by hand)

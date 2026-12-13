@@ -19,6 +19,7 @@
 # calling it gone (as does an agent repeating a page's cursor, not asked forever), and that closing the empty chat of an agent that didn't start keeps it too, and
 # that an agent dying between listing pages ends the restore toast without an error, and that a
 # null entry in the saved-chats file (edited by hand) neither stops the save on quit nor drops the rest,
+# and folders pct/x and pct%x keep separate records,
 # and a draft chat saved while hidden is shown by <leader>ac and keeps its draft after a killed terminal,
 # and a chat saved after a :cd is looked up and loaded in its session's own folder, not :pwd.
 # Runs with tests/init.lua; needs `opencode` installed.
@@ -454,6 +455,11 @@ mkdir -p "$work/nulls"
 nulls_record="$work/state/nvim/codecompanion-chats/$(printf %s "$work/nulls" | tr '/' '%').json"
 echo '[null,{"agent":"opencode","sessionId":null,"draft":"older draft"}]' >"$nulls_record"
 (cd "$work/nulls" && timeout 60 env -u TMUX nvim --headless -u "$repo/tests/init.lua" -c "luafile $work/throwaway.lua" >/dev/null 2>&1)
+# folders pct/x and pct%x: quitting in pct%x must not write into pct/x's record
+mkdir -p "$work/pct/x" "$work/pct%x"
+nested_record="$work/state/nvim/codecompanion-chats/$(printf %s "$work/pct/x" | tr '/' '%').json"
+echo '[{"agent":"opencode","draft":"nested draft"}]' >"$nested_record"
+(cd "$work/pct%x" && timeout 60 env -u TMUX nvim --headless -u "$repo/tests/init.lua" -c "luafile $work/throwaway.lua" >/dev/null 2>&1)
 # a saved session older than the agent's newest 500 for the folder: listed on a later page
 cat >"$work/paged.lua" <<'LUA'
 local loads, lists = 0, 0
@@ -618,6 +624,10 @@ case $(cat "$nulls_record" 2>/dev/null) in
 *'"side question"'*'"older draft"'* | *'"older draft"'*'"side question"'*) check yes yes 'a null entry in the saved chats neither stops the save nor drops the others' ;;
 *) check yes no 'a null entry in the saved chats neither stops the save nor drops the others' ;;
 esac
+check '[{"agent":"opencode","draft":"nested draft"}]' "$(cat "$nested_record" 2>/dev/null)" \
+  'a folder named pct%x has its own record, not the one of pct/x'
+check "1" "$(grep -l '"side question"' "$work/state/nvim/codecompanion-chats/"*pct%x-*.json 2>/dev/null | wc -l)" \
+  'and its chats are saved there'
 check "1 true" "$(cat "$work/out13" 2>/dev/null)" '<leader>ac shows a draft chat saved while hidden, no new empty chat beside it'
 check "1 false" "$(cat "$work/out14" 2>/dev/null)" 'persistence.nvim restores a draft chat hidden'
 case $(cat "$hidden_record" 2>/dev/null) in
