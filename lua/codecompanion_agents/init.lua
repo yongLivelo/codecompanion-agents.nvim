@@ -700,6 +700,7 @@ local function chat_for(agent_name, lister)
       and conn.session_id
       and not is_used(chat)
       and not chat._loading -- looks unused until its load ends; a second load would delete the first
+      and not chat._replaced -- closing: a session loaded into it would go with it
       and chat.ui.input:get_prompt() == "" -- keep a chat holding a draft for that draft
     then
       return chat
