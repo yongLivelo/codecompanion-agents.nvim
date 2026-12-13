@@ -1943,6 +1943,26 @@ M.chat_keymaps = {
     end,
     description = "Next answer (history) / recall next prompt (input)",
   },
+  -- CodeCompanion's ga also swaps the agent in place, which starts an empty session under the old
+  -- history; <leader>ah does that as a new chat, so ga only changes the model in this session
+  change_adapter = {
+    modes = { n = "ga" },
+    callback = function(chat)
+      local models = chat.acp_connection and chat.acp_connection:get_models()
+      require("codecompanion.adapters.ui").select_model({
+        adapter = chat.adapter,
+        acp_models = models,
+        on_choice = function(model_id)
+          if model_id then
+            chat:change_model({ model = model_id })
+          elseif not (models and models.availableModels and #models.availableModels > 1) then
+            vim.notify("codecompanion-agents: this agent offers no other model", vim.log.levels.INFO)
+          end
+        end,
+      })
+    end,
+    description = "Change model (<leader>ah for another agent)",
+  },
 }
 
 -- Call at startup, before CodeCompanion loads: the autocmds must catch its first events.

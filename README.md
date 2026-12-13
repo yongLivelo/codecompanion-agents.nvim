@@ -32,7 +32,7 @@ That is the whole setup: the plugin's `lazy.lua` brings CodeCompanion (`^20`) wi
 | `<leader>as` | session picker: all agents' sessions |
 | `<leader>az` / `<leader>af` | zoom / find a prompt |
 | `<leader>ap` | CodeCompanion's action palette |
-| in a chat | `<C-p>`/`<C-n>` answers or earlier prompts, `Esc` `Esc` stop |
+| in a chat | `<C-p>`/`<C-n>` answers or earlier prompts, `Esc` `Esc` stop, `ga` the model (another agent: `<leader>ah`) |
 | in the prompt | `/` the agent's commands and skills, `@` files and folders, `\` CodeCompanion's commands, `&` its tools |
 
 ### Options
