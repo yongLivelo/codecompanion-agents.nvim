@@ -1366,6 +1366,24 @@ end
 -- agent's end marker when it does too
 local OWN_TURN_UPDATES =
   { agent_message_chunk = true, agent_thought_chunk = true, tool_call = true, tool_call_update = true }
+-- a turn that is only a banner (usage limit, sign in) gets no usage_update with a cost, so it also
+-- ends once the agent has sent nothing for this long (a running tool reports progress meanwhile)
+local OWN_TURN_QUIET_MS = 2 * 60 * 1000
+local function end_when_quiet(conn, turn)
+  local heard = conn._own_turn_heard
+  vim.defer_fn(function()
+    if conn._own_turn ~= turn or conn._active_prompt ~= turn then
+      return -- ended another way
+    end
+    if conn._own_turn_heard ~= heard then
+      return end_when_quiet(conn, turn) -- the agent spoke since: wait on
+    end
+    conn._own_turn = nil
+    if chat_by_bufnr(turn.options.bufnr) then
+      turn:handle_done("end_turn")
+    end
+  end, OWN_TURN_QUIET_MS)
+end
 local function start_own_turn(conn)
   local chat = conn.chat
   if
@@ -1425,6 +1443,7 @@ local function start_own_turn(conn)
     end,
   }
   require("codecompanion.utils").fire("RequestStarted", turn.options)
+  end_when_quiet(conn, turn)
 end
 
 -- Every chat creates an empty session as soon as it connects (the agent drops it again when the chat
@@ -1515,6 +1534,10 @@ local function patch_connection()
       and msg.params.sessionId == self.session_id
       and msg.params.update
     local turn = self._own_turn
+    -- any session's update counts: a subagent's come under its own session id
+    if turn and type(msg) == "table" and msg.method == "session/update" then
+      self._own_turn_heard = (self._own_turn_heard or 0) + 1
+    end
     if turn and self._active_prompt ~= turn then
       self._own_turn = nil -- ended another way (stop, the agent died)
     elseif not self._active_prompt and type(update) == "table" and OWN_TURN_UPDATES[update.sessionUpdate] then

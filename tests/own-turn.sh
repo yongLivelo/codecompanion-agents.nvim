@@ -3,7 +3,8 @@
 # A turn Claude Code starts on its own (a background task it started ended), in headless Neovim:
 # its messages, sent with no prompt open, go through the real patched request handler in
 # lua/codecompanion_agents/init.lua and show in the chat as a turn (working, then done, saved in
-# the chat's messages), ended by the result's usage_update (the one with a cost). Another
+# the chat's messages), ended by the result's usage_update (the one with a cost), or, for a turn
+# that is only a banner and gets none, once the agent goes quiet. Another
 # session's messages, and another agent's, start none. A fake connection, no agent.
 # Runs with tests/init.lua.
 # usage: tests/own-turn.sh
@@ -63,6 +64,19 @@ table.insert(out, table.concat(events, ","))
 conn.adapter.name = "opencode"
 chunk("not shown")
 table.insert(out, tostring(conn._active_prompt == nil))
+-- a turn that is only a banner gets no usage_update with a cost: it ends once the agent goes quiet
+-- (2 min, shortened here); a message meanwhile keeps it open
+conn.adapter.name = "claude_code"
+local defer_fn = vim.defer_fn
+vim.defer_fn = function(fn, ms)
+  return defer_fn(fn, ms == 120000 and 100 or ms)
+end
+chunk("You've hit your limit · resets 7pm")
+vim.wait(60)
+chunk(" (Asia/Manila)")
+vim.wait(60)
+table.insert(out, tostring(chat.current_request ~= nil))
+table.insert(out, tostring(vim.wait(1000, function() return chat.current_request == nil and conn._active_prompt == nil end)))
 vim.fn.writefile(out, vim.env.OUT)
 vim.cmd("qa!")
 LUA
@@ -80,6 +94,8 @@ check "STARTED||BACKGROUND FINISHED" "$(echo "${got[4]:-}" | sed 's/|*$//')" 'sh
 check "BACKGROUND FINISHED" "${got[5]:-}" "saved in the chat's messages"
 check "Started,Finished" "${got[6]:-}" 'reported as a request (spinner, alerts, status)'
 check "true" "${got[7]:-}" "another agent's message starts no turn"
+check "true" "${got[8]:-}" 'a turn with no cost update stays open while the agent still sends'
+check "true" "${got[9]:-}" 'then ends once the agent goes quiet'
 
 [ "$fails" = 0 ] && echo "ok: codecompanion own turn"
 exit "$fails"
