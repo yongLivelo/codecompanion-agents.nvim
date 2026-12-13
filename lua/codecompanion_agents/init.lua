@@ -486,11 +486,20 @@ local function track_chat_windows()
       end
     end,
   })
+  -- CodeCompanion sets the filetype each time the prompt is shown: attach once per buffer
+  local attached = {}
   vim.api.nvim_create_autocmd("FileType", {
     group = augroup,
     pattern = "codecompanion_chat_input",
     callback = function(ev)
+      if attached[ev.buf] then
+        return
+      end
+      attached[ev.buf] = true
       vim.api.nvim_buf_attach(ev.buf, false, {
+        on_detach = function(_, buf)
+          attached[buf] = nil
+        end,
         on_lines = function(_, buf)
           vim.schedule(function() -- on_lines runs under textlock
             for _, chat in ipairs(open_chats()) do
