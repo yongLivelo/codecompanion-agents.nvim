@@ -180,6 +180,9 @@ function M.answer(params, reply)
           end
           local numeric = prop.type == "number" or prop.type == "integer"
           local value = numeric and tonumber(text) or (not numeric and text) or nil
+          if prop.type == "integer" and value and value % 1 ~= 0 then
+            value = nil -- 3.5 for an integer: the agent would reject the answer
+          end
           if text ~= "" and value ~= nil then
             content[key] = value
           elseif text ~= "" or required[key] then

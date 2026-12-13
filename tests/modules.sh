@@ -5,8 +5,8 @@
 # Codex's "try again at 8:15 PM." (also with a date), nothing from another error, a reset across a
 # DST change in the right hour, and tells a limit without a time (agy's) from other errors;
 # lua/codecompanion_agents/questions.lua answers a form with scripted popups: fields in natural order (question_2
-# before question_10), a non-number asked again, multi-select, "Type my own answer" landing in the
-# <key>_custom field, cancel, every field skipped sending an empty object (not []), and JSON nulls
+# before question_10), a non-number (or a fraction for an integer) asked again, multi-select,
+# "Type my own answer" landing in the <key>_custom field, cancel, every field skipped sending an empty object (not []), and JSON nulls
 # in the form read as absent, and a long answer shown in full in the popup's preview;
 # lua/codecompanion_agents/saved_chats.lua keeps the saved chats this Neovim never reopened, writes open ones fresh,
 # drops a restored chat that was closed, keeps a still-loading chat's entry and draft, and saves a
@@ -81,7 +81,7 @@ local function run(answers, schema)
   }, function(result) sent = result end)
   return sent, asked
 end
-local sent, asked = run({ "Green", "three", "3", "[ ] A", "[ ] C", "Done" })
+local sent, asked = run({ "Green", "three", "3.5", "3", "[ ] A", "[ ] C", "Done" })
 put(table.concat(vim.tbl_map(function(p) return p:match("^(%w+)") end, asked), ","))
 put(vim.json.encode(sent))
 sent = run({ "Type my own", "Purple", "3", "Done" })
@@ -169,7 +169,7 @@ check "Dec 10 15:46" "${got[5]:-}" 'Codex: "try again at <date> 3:45 PM."'
 check "nil" "${got[6]:-}" 'another error gives no reset'
 check "Nov 02 19:01" "${got[7]:-}" 'a reset across a DST change lands on the right hour'
 check "true false" "${got[8]:-}" 'agy'"'"'s quota error is a limit, a connection error is not'
-check "Color,How,How,Pick,Pick,Pick" "${got[9]:-}" 'fields asked in natural order, a non-number asked again'
+check "Color,How,How,How,Pick,Pick,Pick" "${got[9]:-}" 'fields asked in natural order, a non-number or a fraction for an integer asked again'
 check '{"action":"accept","content":{"question_0":"Green","question_10":["A","C"],"question_2":3}}' "$(sorted "${got[10]:-}")" 'answers sent back'
 check '{"question_0_custom":"Purple","question_10":[],"question_2":3}' "$(sorted "${got[11]:-}")" 'own answer goes to the _custom field'
 check cancel "${got[12]:-}" 'closing a popup cancels'
