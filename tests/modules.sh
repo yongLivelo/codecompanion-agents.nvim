@@ -7,7 +7,8 @@
 # lua/codecompanion_agents/questions.lua answers a form with scripted popups: fields in natural order (question_2
 # before question_10), a non-number (or a fraction for an integer) asked again, multi-select,
 # "Type my own answer" landing in the <key>_custom field, cancel, every field skipped sending an empty object (not []), and JSON nulls
-# in the form read as absent, and a long answer shown in full in the popup's preview;
+# in the form read as absent, and a long answer shown in full in the popup's preview, and a form it
+# can't read (a field that isn't an object) cancelled instead of an error;
 # lua/codecompanion_agents/saved_chats.lua keeps the saved chats this Neovim never reopened, writes open ones fresh,
 # drops a restored chat that was closed, keeps a still-loading chat's entry and draft, and saves a
 # pending usage-limit "continue" and the session's folder;
@@ -151,6 +152,14 @@ for _, desc in ipairs({ "short", string.rep("long ", 20) }) do
     c = { type = "string", description = "Which?", oneOf = { { const = "a", title = "A", description = desc } } } } } }, function() end)
 end
 put(table.concat(vim.tbl_map(vim.trim, shown), "|"))
+-- a form the popups can't read (a field that isn't an object, fields sent as a list): cancelled, no error
+local answers = {}
+for _, schema in ipairs({ { properties = { q = 5 } }, { properties = { { type = "string" } } }, { properties = { a = { type = "string" }, b = true } } }) do
+  vim.ui.input = function(_, cb) cb("x") end
+  ok, err = pcall(questions.answer, { mode = "form", requestedSchema = schema }, function(result) table.insert(answers, result.action) end)
+  if not ok then table.insert(answers, tostring(err)) end
+end
+put(table.concat(answers, ","))
 put(saved_chats.merge({}, { { agent = "claude_code", session = "s", used = true, draft = "", limit_at = 1700000000 } }, {})[1].limit_at)
 put(saved_chats.merge({}, { { agent = "opencode", session = "s", used = true, draft = "", cwd = "/origin" } }, {})[1].cwd)
 vim.fn.writefile(out, vim.env.OUT)
@@ -183,8 +192,9 @@ check "0" "${got[19]:-}" 'a second setup adds no autocmds'
 check "true" "${got[20]:-}" 'adapter() on an adapter without clientCapabilities adds elicitation'
 check '{"c":"A"}' "${got[21]:-}" 'JSON null for a title, description or required list in a question form is read as absent'
 check "none:nil|preview:A  — long long long long long long long long long long long long long long long long long long long long" "${got[22]:-}" 'a long answer shows in full in the popup preview, a short one has none'
-check "1700000000" "${got[23]:-}" 'a chat waiting for a usage-limit reset saves when "continue" goes out'
-check "/origin" "${got[24]:-}" 'a used chat saves the folder its session belongs to'
+check "cancel,cancel,cancel" "${got[23]:-}" 'a question form with a field that is not an object is cancelled, not an error that leaves the agent waiting'
+check "1700000000" "${got[24]:-}" 'a chat waiting for a usage-limit reset saves when "continue" goes out'
+check "/origin" "${got[25]:-}" 'a used chat saves the folder its session belongs to'
 
 [ "$fails" = 0 ] && echo "ok: ai modules"
 exit "$fails"

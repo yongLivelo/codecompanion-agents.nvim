@@ -95,8 +95,9 @@ local function drop_nulls(value)
   return value
 end
 
--- params: the request's params; reply(result) gets what to send back to the agent
-function M.answer(params, reply)
+-- params: the request's params; reply(result) gets what to send back to the agent;
+-- guard(fn): fn that cancels the request instead of raising (the agent waits for an answer)
+local function answer(params, reply, guard)
   params = type(params) == "table" and drop_nulls(params) or {}
   if type(params.message) ~= "string" then -- absent, or not text
     params.message = nil
@@ -105,12 +106,15 @@ function M.answer(params, reply)
     return vim.ui.select(
       { "Open " .. tostring(params.url), "Cancel" },
       { prompt = title(params.message or "Agent") },
-      with_question(params.message or "", function(_, i)
-        if i == 1 then
-          vim.ui.open(params.url)
-        end
-        reply({ action = i == 1 and "accept" or "cancel" })
-      end)
+      with_question(
+        params.message or "",
+        guard(function(_, i)
+          if i == 1 then
+            vim.ui.open(params.url)
+          end
+          reply({ action = i == 1 and "accept" or "cancel" })
+        end)
+      )
     )
   end
 
@@ -149,7 +153,7 @@ function M.answer(params, reply)
       end)
     )
   end
-  ask = function()
+  ask = guard(function()
     index = index + 1
     local key = keys[index]
     if not key then
@@ -253,8 +257,32 @@ function M.answer(params, reply)
       )
     end
     pick()
-  end
+  end)
   ask()
+end
+
+-- A request this can't read (a field that isn't an object, a list of fields…) is cancelled with a
+-- warning, once, instead of raising an error that leaves the agent waiting forever
+function M.answer(params, reply)
+  local replied = false
+  local function once(result)
+    if not replied then
+      replied = true
+      reply(result)
+    end
+  end
+  local function guard(fn)
+    return function(...)
+      local ok, err = pcall(fn, ...)
+      if not ok and replied then
+        error(err, 0) -- after the answer went out (sending it failed): not the request's fault
+      elseif not ok then
+        vim.notify("Couldn't show the agent's question: " .. tostring(err), vim.log.levels.WARN)
+        once({ action = "cancel" })
+      end
+    end
+  end
+  guard(answer)(params, once, guard)
 end
 
 return M
