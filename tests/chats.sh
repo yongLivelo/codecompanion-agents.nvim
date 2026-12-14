@@ -4,7 +4,7 @@
 # (a new chat replaces an unused one in its window, no bar; one with an unsent prompt or a turn in
 # progress refuses it), the zoom tab (:CodeCompanionZoom in and out), a saved session the agent no
 # longer has (skipped without an error, its draft kept; still loaded when the session listing
-# fails), and an unsent prompt saved on quit and put back by <leader>ac in a fresh Neovim, also
+# fails; kept, not called gone, when it is listed but its load fails), and an unsent prompt saved on quit and put back by <leader>ac in a fresh Neovim, also
 # after a side chat with its own unsent prompt in a Neovim that never restored (the shown one comes
 # back, the side one stays saved), and that a :cd before quitting leaves
 # the other folder's saved chats alone, and that a chat another Neovim (which restored the same
@@ -129,7 +129,8 @@ vim.fn.writefile({ tostring(#errors), chat and chat.ui.input:get_prompt() or "" 
 vim.cmd("qa!")
 LUA
 # a session listing that fails (timeout) proves nothing: the saved session is still loaded, and when
-# that load fails too, kept for next time rather than dropped as gone
+# that load fails too, kept for next time rather than dropped as gone. LISTED: the listing works and
+# names the session, so only the load fails (an agent error): kept too
 cat >"$work/listfail.lua" <<'LUA'
 local loads, msgs = 0, {}
 vim.notify = function(msg, level, o)
@@ -139,7 +140,9 @@ require("codecompanion")
 local C = require("codecompanion.acp")
 local rpc, load = C.send_rpc_request, C.load_session
 C.send_rpc_request = function(self, o)
-  if o.method == "session/list" then return nil end
+  if o.method == "session/list" then
+    return vim.env.LISTED and { sessions = { { sessionId = "ses_doesnotexist" } } } or nil
+  end
   return rpc(self, o)
 end
 C.load_session = function(...) loads = loads + 1; return load(...) end
@@ -450,6 +453,9 @@ echo '[{"agent":"opencode","sessionId":"ses_crash","title":"Crash","visible":tru
 cp "$crash_record" "$work/out9close.record"
 (cd "$work/gone" && OUT="$work/out4" timeout 60 env -u TMUX nvim --headless -u "$repo/tests/init.lua" -c "luafile $work/listfail.lua" >/dev/null 2>&1)
 cp "$gone_record" "$work/out4.record"
+echo '[{"agent":"opencode","sessionId":"ses_doesnotexist","title":"Gone","visible":true,"draft":"keep me"}]' >"$gone_record"
+(cd "$work/gone" && LISTED=1 OUT="$work/out4listed" timeout 60 env -u TMUX nvim --headless -u "$repo/tests/init.lua" -c "luafile $work/listfail.lua" >/dev/null 2>&1)
+cp "$gone_record" "$work/out4listed.record"
 # a saved-chats file that doesn't parse (cut off, edited by hand): quitting with a chat open keeps a copy
 mkdir -p "$work/broken"
 broken_record="$work/state/nvim/codecompanion-chats/$(printf %s "$work/broken" | tr '/' '%').json"
@@ -618,6 +624,12 @@ check "Restored 0 AI chat(s)|1 chat(s) not restored: the agent couldn't load the
 case $(cat "$work/out4.record" 2>/dev/null) in
 *'"ses_doesnotexist"'*) check yes yes 'a failed listing and load keep the saved chat for next time' ;;
 *) check yes no 'a failed listing and load keep the saved chat for next time' ;;
+esac
+check "Restored 0 AI chat(s)|1 chat(s) not restored: the agent couldn't load them (kept for next time)" \
+  "$(sed -n 2p "$work/out4listed" 2>/dev/null)" 'a listed session whose load fails: the toast says the chat is kept, not gone'
+case $(cat "$work/out4listed.record" 2>/dev/null) in
+*'"ses_doesnotexist"'*) check yes yes 'a listed session whose load fails keeps the saved chat for next time' ;;
+*) check yes no 'a listed session whose load fails keeps the saved chat for next time' ;;
 esac
 check '[{"agent":"opencode","sessionId":"ses_' "$(cat "$broken_record.bak" 2>/dev/null)" \
   'a saved-chats file that does not parse is kept as .bak before it is replaced'

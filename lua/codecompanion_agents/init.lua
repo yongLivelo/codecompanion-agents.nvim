@@ -877,8 +877,9 @@ local function load_into(chat, session, opts, on_done)
         local again = cursor ~= nil and asked[cursor]
         asked[cursor or ""] = true
       until found or not cursor or again or not conn:is_ready() -- died between pages: no next page to ask for
-      if found or complete then
-        ok, unsure = found, false
+      -- only a full listing without it proves it gone; a listed one whose load fails is "unsure" too
+      if complete and not found then
+        ok, unsure = false, false
       end
     end
     local updates = {}
