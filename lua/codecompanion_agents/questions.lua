@@ -142,7 +142,10 @@ local function answer(params, reply, guard)
     vim.ui.input(
       { prompt = "Your answer: " },
       with_question(question, function(text)
-        if text and text ~= "" then
+        if text == nil then
+          return reply({ action = "cancel" })
+        end
+        if text ~= "" then
           local custom = props[key .. "_custom"] and key .. "_custom"
           content[custom or key] = text
           if value ~= nil and custom then

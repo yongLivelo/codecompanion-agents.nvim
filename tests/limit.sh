@@ -5,7 +5,8 @@
 # Claude-style "limit · resets 7pm (Asia/Manila)" error schedules "continue" a minute after 19:00,
 # checked against the clock a minute at a time (timers pause while the laptop sleeps); writing in the
 # chat first cancels it; agy's quota error, which gives no time, is retried in 30 min; any other error
-# schedules nothing; a chat busy with a turn the agent started itself waits on, then gets it.
+# schedules nothing; a chat busy with a turn the agent started itself waits on, then gets it; a new
+# chat replacing a waiting one says its "continue" is cancelled.
 # Reading the reset time itself (dates, Codex, DST) is in tests/ai-modules.sh.
 # Runs with tests/init.lua; needs `opencode` installed.
 # usage: tests/limit.sh
@@ -75,6 +76,12 @@ vim.defer_fn(function() chat.current_request = nil end, 500) -- the agent's turn
 vim.wait(3000, function() return #sent > 0 end)
 os.time = real_time
 table.insert(out, tostring(waited) .. " " .. (sent[1] or "nothing sent"))
+-- 6: a new chat replaces the waiting one: the toast says its "continue" goes with it
+fail("You've hit your 5-hour limit · resets 7pm (Asia/Manila)")
+chat.ui.input:clear()
+table.insert(chat.messages, { role = "user", content = "sent" }) -- a used chat
+vim.cmd("CodeCompanionChat adapter=opencode")
+table.insert(out, vim.iter(notes):find(function(n) return tostring(n):find("^Closed ") end) or "no toast")
 vim.fn.writefile(out, vim.env.OUT)
 vim.cmd("qa!")
 LUA
@@ -90,6 +97,10 @@ check "1" "${got[3]:-}" 'writing in the chat first cancels it'
 check "true 1" "${got[4]:-}" 'agy: a quota error without a time is tried again in 30 min'
 check "0 0" "${got[5]:-}" 'any other error schedules nothing'
 check "true continue" "${got[6]:-}" 'a chat busy with a turn the agent started waits on, then gets "continue"'
+case ${got[7]:-} in
+"Closed OpenCode · "*'its "continue" after the usage limit is cancelled'*) check yes yes 'a waiting chat replaced by a new one: the toast says "continue" is cancelled' ;;
+*) check 'its "continue" … is cancelled' "${got[7]:-}" 'a waiting chat replaced by a new one: the toast says "continue" is cancelled' ;;
+esac
 
 [ "$fails" = 0 ] && echo "ok: codecompanion limit"
 exit "$fails"

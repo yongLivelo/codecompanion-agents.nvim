@@ -77,7 +77,11 @@ local function workmux(status)
   if not (vim.env.TMUX and vim.fn.executable("workmux") == 1) then
     return
   end
-  local cmd = status and { "workmux", "set-window-status", next(busy) and status == "done" and "working" or status }
+  if status == "working" or status == "done" then
+    -- by what runs, not by the event: a stop ends the turn before its open permission request
+    status = next(busy) and "working" or "done"
+  end
+  local cmd = status and { "workmux", "set-window-status", status }
   if registered then
     return cmd and vim.system(cmd)
   end
@@ -442,7 +446,13 @@ local function replace_chats(new)
         end
       end
       if is_used(old) then
-        vim.notify(("Closed %s · %s (<leader>as reopens it)"):format(old.adapter.formatted_name, old.title or "chat"))
+        vim.notify(
+          ("Closed %s · %s (<leader>as reopens it)%s"):format(
+            old.adapter.formatted_name,
+            old.title or "chat",
+            old._limit_wait and ': its "continue" after the usage limit is cancelled' or ""
+          )
+        )
       end
       -- closing waits up to 2 s for the agent's session/close; in a coroutine that wait yields
       require("codecompanion.utils.async").sync(function()
@@ -1358,7 +1368,8 @@ local function attach_folders(chat, message)
   -- the link as completion inserts it, `[@dir/](dir/)`; a path with spaces or ( ) comes wrapped in <>.
   -- %1 requires the same path in both halves, so a `]` or `(` inside the name can't end the match early
   message.content = message.content:gsub("%[@(.-/)%]%(<?%1>?%)", function(dir)
-    return vim.fn.isdirectory(dir) == 1 and attach(dir) or nil
+    -- a refusal returns what vim.notify does (a toast id with Snacks), not the folder
+    return vim.fn.isdirectory(dir) == 1 and attach(dir) == dir and dir or nil
   end)
 end
 

@@ -6,12 +6,13 @@
 # DST change in the right hour, and tells a limit without a time (agy's) from other errors;
 # lua/codecompanion_agents/questions.lua answers a form with scripted popups: fields in natural order (question_2
 # before question_10), a non-number (or a fraction for an integer) asked again, multi-select,
-# "Type my own answer" landing in the <key>_custom field, cancel, every field skipped sending an empty object (not []), and JSON nulls
+# "Type my own answer" landing in the <key>_custom field (Esc there cancels), cancel, every field skipped sending an empty object (not []), and JSON nulls
 # in the form read as absent, and a long answer shown in full in the popup's preview, and a form it
 # can't read (a field that isn't an object) cancelled instead of an error;
 # lua/codecompanion_agents/saved_chats.lua keeps the saved chats this Neovim never reopened, writes open ones fresh,
 # drops a restored chat that was closed, keeps a still-loading chat's entry and draft, and saves a
 # pending usage-limit "continue" and the session's folder;
+# lua/codecompanion_agents/chat_files.lua finds files for `@` in a temp folder (needs fd and fzf);
 # lua/codecompanion_agents/init.lua's setup, called twice, doesn't double its autocmds.
 # usage: tests/modules.sh
 
@@ -82,6 +83,7 @@ local function run(answers, schema)
   }, function(result) sent = result end)
   return sent, asked
 end
+local esc_own = {}
 local sent, asked = run({ "Green", "three", "3.5", "3", "[ ] A", "[ ] C", "Done" })
 put(table.concat(vim.tbl_map(function(p) return p:match("^(%w+)") end, asked), ","))
 put(vim.json.encode(sent))
@@ -89,6 +91,13 @@ sent = run({ "Type my own", "Purple", "3", "Done" })
 put(vim.json.encode(sent.content))
 sent = run({})
 put(sent.action)
+-- Esc in "Type my own answer" on the last question, picked from a single choice and from a multi-select
+for _, answers in ipairs({ { "Type my own" }, { "[ ] A", "Type my own" } }) do
+  local field = { type = answers[2] and "array" or "string", description = "Which?" }
+  field[answers[2] and "items" or "oneOf"] = answers[2] and { anyOf = { { const = "A", title = "A" } } } or { { const = "A", title = "A" } }
+  sent = run(answers, { type = "object", required = { "q" }, properties = { q = field, q_custom = { type = "string" } } })
+  table.insert(esc_own, vim.json.encode(sent))
+end
 sent = run({ "" }, { type = "object", properties = { note = { type = "string", description = "Anything else?" } } })
 put(sent.action .. " " .. vim.json.encode(sent.content))
 -- JSON null for the message (vim.NIL) and an array field without items: asked, not an error
@@ -162,10 +171,23 @@ end
 put(table.concat(answers, ","))
 put(saved_chats.merge({}, { { agent = "claude_code", session = "s", used = true, draft = "", limit_at = 1700000000 } }, {})[1].limit_at)
 put(saved_chats.merge({}, { { agent = "opencode", session = "s", used = true, draft = "", cwd = "/origin" } }, {})[1].cwd)
+put(table.concat(esc_own, " "))
+-- `@` file search: the link each typed text gets first (or how many items), and the columns it replaces
+vim.fn.chdir(vim.env.FILES)
+local source = require("codecompanion_agents.chat_files").new()
+for _, line in ipairs({ "see @src/init", "@my note", "@mynote", "a@b" }) do
+  local result
+  source:get_completions({ line = line .. " tail", cursor = { 3, #line } }, function(r) result = r end)
+  vim.wait(5000, function() return result ~= nil end, 10)
+  local edit = result and result.items[1] and result.items[1].textEdit
+  put(edit and ("%s %d:%d-%d:%d"):format(edit.newText, edit.range.start.line, edit.range.start.character,
+    edit.range["end"].line, edit.range["end"].character) or result and #result.items or "no answer")
+end
 vim.fn.writefile(out, vim.env.OUT)
 LUA
+mkdir -p "$work/files/src" && touch "$work/files/src/init.lua" "$work/files/src/other.lua" "$work/files/my note.txt" "$work/files/b.txt"
 
-TZ=America/Los_Angeles LUA_DIR="$repo/lua" OUT="$work/out" timeout 30 nvim -l "$work/t.lua" >/dev/null 2>&1
+TZ=America/Los_Angeles LUA_DIR="$repo/lua" FILES="$work/files" OUT="$work/out" timeout 30 nvim -l "$work/t.lua" >/dev/null 2>&1
 mapfile -t got <"$work/out" 2>/dev/null
 source "$repo/tests/lib.sh"
 sorted() { python3 -c 'import json,sys; print(json.dumps(json.loads(sys.argv[1]), sort_keys=True, separators=(",", ":")))' "${1:-null}"; }
@@ -195,6 +217,11 @@ check "none:nil|preview:A  — long long long long long long long long long long
 check "cancel,cancel,cancel" "${got[23]:-}" 'a question form with a field that is not an object is cancelled, not an error that leaves the agent waiting'
 check "1700000000" "${got[24]:-}" 'a chat waiting for a usage-limit reset saves when "continue" goes out'
 check "/origin" "${got[25]:-}" 'a used chat saves the folder its session belongs to'
+check '{"action":"cancel"} {"action":"cancel"}' "${got[26]:-}" 'Esc in "Type my own answer" cancels, from a single choice and a multi-select'
+check "[@src/init.lua](src/init.lua) 2:4-2:13" "${got[27]:-}" '@ search: the best match replaces the typed text from the @ to the cursor'
+check "0" "${got[28]:-}" '@ search: a space ends what is searched'
+check "[@my note.txt](<my note.txt>) 2:0-2:7" "${got[29]:-}" '@ search: a path with a space goes in <>'
+check "0" "${got[30]:-}" '@ search: an @ inside a word finds nothing'
 
 [ "$fails" = 0 ] && echo "ok: ai modules"
 exit "$fails"

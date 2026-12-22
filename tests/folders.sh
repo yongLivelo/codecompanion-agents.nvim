@@ -23,7 +23,7 @@ head -c 500000 /dev/zero | tr '\0' x >"$work/project/big/huge.txt"
 (cd "$work/project/many" && touch $(seq 1 2001))
 
 cat >"$work/t.lua" <<'LUA'
-vim.notify = function() end
+vim.notify = function() return 1 end -- as Snacks returns the toast's id
 vim.cmd("CodeCompanionChat adapter=opencode")
 local chat = require("codecompanion").last_chat()
 local message = { role = "user", content = "look at [@src/](src/) and [@big/](big/) and [@old (v1)/](<old (v1)/>) and [@a]b/](a]b/) and [@many/](many/) and [@-notes/](-notes/) please" }
