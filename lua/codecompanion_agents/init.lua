@@ -1985,6 +1985,11 @@ function M.codecompanion_opts()
           adapter.env.CLAUDE_CODE_ENTRYPOINT = function()
             return "nvim-acp"
           end
+          -- your `claude`, which updates itself, not the copy bundled in claude-agent-acp, which lags
+          -- (new models showed only after an npm update); "" (none installed) uses the bundled one
+          adapter.env.CLAUDE_CODE_EXECUTABLE = function()
+            return vim.fn.exepath("claude")
+          end
           return adapter
         end,
         codex = extend("codex", { defaults = { auth_method = "chat-gpt" } }), -- the `codex login` login
