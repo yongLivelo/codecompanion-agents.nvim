@@ -11,8 +11,21 @@ local function list_files(on_done)
     return on_done(cache.files)
   end
   -- capped: building a menu entry per file runs on the main loop (~4 s for the 400k files under ~)
-  -- folders come out with a trailing "/"
-  local cmd = { "fd", "--type", "f", "--type", "d", "--hidden", "--exclude", ".git", "--max-results", "10000" }
+  -- folders come out with a trailing "/"; .cache (~/.cache alone filled most of the cap under ~) is never wanted
+  local cmd = {
+    "fd",
+    "--type",
+    "f",
+    "--type",
+    "d",
+    "--hidden",
+    "--exclude",
+    ".git",
+    "--exclude",
+    ".cache",
+    "--max-results",
+    "10000",
+  }
   vim.system(cmd, { cwd = cwd, text = true }, function(res)
     local files = res.code == 0 and vim.split(res.stdout, "\n", { trimempty = true }) or {}
     cache = { cwd = cwd, at = vim.uv.now(), files = files }

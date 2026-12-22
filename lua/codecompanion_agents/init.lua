@@ -1308,6 +1308,8 @@ local function attach_folders(chat, message)
         "--hidden",
         "--exclude",
         ".git",
+        "--exclude",
+        ".cache", -- as @ completion (chat_files.lua) leaves it out
         "--max-results",
         tostring(FOLDER_MAX_FILES + 1),
         "--", -- a folder named -notes/ is a path, not an option
