@@ -24,11 +24,52 @@ local config = {
 -- setup's autocmds: setup again (:Lazy reload) clears them instead of adding a second set
 local augroup = vim.api.nvim_create_augroup("codecompanion_agents", {})
 
+-- how to log in to each agent, and what to install when an adapter's command is missing
+local LOGIN = {
+  opencode = "run `opencode auth login` in a terminal",
+  claude_code = "run `claude` in a terminal and log in",
+  agy = "run `agy` in a terminal and log in",
+  codex = "run `codex login` in a terminal",
+}
+local INSTALL = {
+  claude_code = "npm install -g @agentclientprotocol/claude-agent-acp",
+  codex = "npm install -g @agentclientprotocol/codex-acp",
+}
+
+-- Why agent `name` can't start, or nil: its command isn't installed, or Codex isn't logged in (its
+-- ChatGPT login would open a browser). `adapter`: its resolved adapter, when at hand.
+local function unavailable(name, adapter)
+  if not adapter then
+    local ok, resolved = pcall(function()
+      return require("codecompanion.adapters").resolve(name)
+    end)
+    adapter = ok and resolved or nil
+  end
+  local cmd = adapter and adapter.commands and (adapter.commands.selected or adapter.commands.default)
+  local exe = type(cmd) == "table" and cmd[1]
+  if type(exe) == "string" and vim.fn.executable(exe) == 0 then
+    return ("`%s` isn't installed%s"):format(exe, INSTALL[name] and (" (" .. INSTALL[name] .. ")") or "")
+  end
+  local codex_home = vim.env.CODEX_HOME or vim.fn.expand("~/.codex") -- where Codex keeps its login
+  if name == "codex" and not vim.uv.fs_stat(codex_home .. "/auth.json") then
+    return "not logged in: " .. LOGIN.codex
+  end
+end
+
+local function label(name)
+  local agent = vim.iter(config.agents):find(function(a)
+    return a.name == name
+  end)
+  return agent and agent.label or name
+end
+
+-- every agent, those that can't start marked with why; picking one of those says why instead
 local function pick_agent(on_pick)
   vim.ui.select(config.agents, {
     prompt = "Agent",
     format_item = function(agent)
-      return agent.label
+      local why = unavailable(agent.name)
+      return agent.label .. (why and ("  ✗ " .. why) or "")
     end,
   }, function(agent)
     if agent then
@@ -184,12 +225,6 @@ local function chats_by_session()
   return by_session
 end
 
--- Codex is listed once logged in; its ChatGPT auth would otherwise start a browser login
-local function agent_available(name)
-  local codex_home = vim.env.CODEX_HOME or vim.fn.expand("~/.codex") -- where Codex keeps its login
-  return name ~= "codex" or vim.uv.fs_stat(codex_home .. "/auth.json") ~= nil
-end
-
 -- the agent's own list, before patch_connection() filters it
 local function raw_session_list(conn, opts)
   local Connection = require("codecompanion.acp")
@@ -292,7 +327,7 @@ end
 
 local function warm_listers()
   for _, agent in ipairs(config.agents) do
-    if agent_available(agent.name) and not listers[agent.name] then
+    if not unavailable(agent.name) and not listers[agent.name] then
       require("codecompanion.utils.async").sync(function()
         local conn = get_lister(agent.name)
         if conn then
@@ -322,7 +357,7 @@ local function collect_sessions(on_done)
     end)
   end
   for _, agent in ipairs(config.agents) do
-    if agent_available(agent.name) then
+    if not unavailable(agent.name) then
       pending = pending + 1
       require("codecompanion.utils.async").sync(function()
         local conn = get_lister(agent.name)
@@ -479,6 +514,11 @@ local function new_chat(adapter)
   if why then
     return vim.notify(why, vim.log.levels.WARN)
   end
+  local name = adapter or config.agents[1].name
+  local cant = unavailable(name)
+  if cant then
+    return vim.notify(("%s can't start: %s"):format(label(name), cant), vim.log.levels.ERROR)
+  end
   vim.cmd("CodeCompanionChat" .. (adapter and (" adapter=" .. adapter) or ""))
 end
 
@@ -541,6 +581,55 @@ local function track_chat_windows()
       local new = ev.data and chat_by_bufnr(ev.data.bufnr)
       if new then
         replace_chats(new)
+      end
+    end,
+  })
+
+  -- The chat pane keeps its chat: a file opened in the chat's or its prompt's window (a picker with
+  -- no file window to use, as in the zoomed tab; :edit; gf) moves to another window of the tab, or a
+  -- new split on the left when there is none. A chat hidden on purpose gives its window up.
+  vim.api.nvim_create_autocmd("User", {
+    group = augroup,
+    pattern = { "CodeCompanionChatHidden", "CodeCompanionChatOpened" },
+    callback = function(ev)
+      local chat = ev.data and chat_by_bufnr(ev.data.bufnr)
+      if chat then
+        chat._hidden = ev.match == "CodeCompanionChatHidden"
+      end
+    end,
+  })
+  local function keep_pane(win, buf)
+    if not (vim.api.nvim_win_is_valid(win) and vim.api.nvim_win_get_buf(win) == buf) then
+      return
+    end
+    for _, chat in ipairs(open_chats()) do
+      local input = chat.ui.input
+      local pane = (chat.ui.winnr == win and chat.bufnr) or (input and input.winnr == win and input.bufnr) or nil
+      if pane and not chat._hidden and vim.api.nvim_buf_is_valid(pane) then
+        local cursor = vim.api.nvim_win_get_cursor(win) -- where the picker put it (a grep match's line)
+        vim.api.nvim_win_set_buf(win, pane)
+        local target = vim.iter(vim.api.nvim_tabpage_list_wins(0)):find(function(w)
+          return vim.api.nvim_win_get_config(w).relative == "" and vim.bo[vim.api.nvim_win_get_buf(w)].buftype == ""
+        end)
+        if target then
+          vim.api.nvim_win_set_buf(target, buf)
+          vim.api.nvim_set_current_win(target)
+        else
+          target = vim.api.nvim_open_win(buf, true, { split = "left", win = -1 })
+        end
+        pcall(vim.api.nvim_win_set_cursor, target, cursor)
+        return
+      end
+    end
+  end
+  vim.api.nvim_create_autocmd("BufWinEnter", {
+    group = augroup,
+    callback = function(ev)
+      if vim.bo[ev.buf].buftype == "" then -- a file (chat and prompt buffers are "nofile")
+        local win = vim.api.nvim_get_current_win()
+        vim.schedule(function() -- after the opener is done (it sets the cursor), and a hide's ChatHidden
+          keep_pane(win, ev.buf)
+        end)
       end
     end,
   })
@@ -1501,6 +1590,70 @@ local function patch_connection()
     end
     return send_rpc_request(self, opts)
   end
+
+  -- A chat's agent starting up (seconds for some): a toast says so until it is ready, or why it
+  -- can't start (not installed, not logged in). Listers start quietly.
+  local function start_toast(conn, msg, level, timeout)
+    local id = "codecompanion_start_" .. conn.chat.bufnr
+    vim.schedule(function()
+      vim.notify(msg, level, { id = id, title = "CodeCompanion", timeout = timeout })
+    end)
+  end
+  -- Claude and Codex announce "unauthenticated" as they start; agy refuses its session with ACP's
+  -- auth_required error (-32000). OpenCode works logged out (free models).
+  local function login_needed(conn)
+    if conn.chat and not conn._login_needed then
+      conn._login_needed = true
+      local name = conn.adapter.name
+      start_toast(
+        conn,
+        ("%s isn't logged in: %s, then start a new chat"):format(conn.adapter.formatted_name, LOGIN[name] or "log in"),
+        vim.log.levels.ERROR,
+        15000
+      )
+    end
+  end
+  local connect = Connection.connect_and_authenticate
+  function Connection:connect_and_authenticate()
+    if self:is_ready() or not self.chat then
+      return connect(self)
+    end
+    local name = self.adapter.formatted_name
+    local why = unavailable(self.adapter.name, self.adapter) -- adapter_modified is {} until it starts
+    if why then
+      start_toast(self, ("%s can't start: %s"):format(name, why), vim.log.levels.ERROR, 15000)
+      -- a connection that never started can't be closed (CodeCompanion asserts its process): drop it,
+      -- so the chat closes cleanly; a prompt sent in it makes a new one and says why again
+      if self.chat.acp_connection == self then
+        self.chat.acp_connection = nil
+      end
+      return nil
+    end
+    start_toast(self, ("Starting %s…"):format(name), vim.log.levels.INFO, false)
+    local ok = connect(self)
+    if not self._login_needed then
+      start_toast(
+        self,
+        ok and (name .. " is ready") or (name .. " didn't start (see :messages)"),
+        ok and vim.log.levels.INFO or vim.log.levels.ERROR,
+        ok and 1500 or 15000
+      )
+    end
+    return ok
+  end
+  local handle_rpc_message = Connection.handle_rpc_message
+  function Connection:handle_rpc_message(line)
+    if type(line) == "string" and line:find('"code":%s*%-32000') then -- cheap test before decoding
+      local ok, msg = pcall(vim.json.decode, line)
+      local err = ok and type(msg) == "table" and msg.error
+      -- JSON-RPC also uses -32000 for other server errors: only one that names auth
+      if type(err) == "table" and err.code == -32000 and tostring(err.message):lower():find("auth") then
+        login_needed(self)
+      end
+    end
+    return handle_rpc_message(self, line)
+  end
+
   local session_list = Connection.session_list
   Connection._raw_session_list = session_list
   function Connection:session_list(opts)
@@ -1561,6 +1714,14 @@ local function patch_connection()
       return vim.schedule(function()
         answer_elicitation(self, msg)
       end)
+    end
+    if
+      type(msg) == "table"
+      and msg.method == "auth/status_update"
+      and type(msg.params) == "table"
+      and msg.params.state == "unauthenticated"
+    then
+      login_needed(self)
     end
     local update = type(msg) == "table"
       and msg.method == "session/update"
@@ -1890,7 +2051,7 @@ local function restore_chats(open_default)
       return a.name == entry.agent
     end)
     local key = restore_key(entry)
-    if first and agent and agent_available(agent.name) and not open[entry.sessionId or ""] and not restoring[key] then
+    if first and agent and not unavailable(agent.name) and not open[entry.sessionId or ""] and not restoring[key] then
       first = false
       restoring[key] = true
       restored_file = chats_file()
@@ -2071,13 +2232,22 @@ function M.codecompanion_opts()
             return "nvim-acp"
           end
           -- your `claude`, which updates itself, not the copy bundled in claude-agent-acp, which lags
-          -- (new models showed only after an npm update); "" (none installed) uses the bundled one
+          -- (new models showed only after an npm update); "" (none installed) uses the bundled one.
+          -- OpenCode and agy need nothing: `opencode acp` and `agy acp` are the CLIs themselves.
           adapter.env.CLAUDE_CODE_EXECUTABLE = function()
             return vim.fn.exepath("claude")
           end
           return adapter
         end,
-        codex = extend("codex", { defaults = { auth_method = "chat-gpt" } }), -- the `codex login` login
+        codex = extend("codex", {
+          defaults = { auth_method = "chat-gpt" }, -- the `codex login` login
+          -- your `codex`, not the older one bundled in codex-acp (as CLAUDE_CODE_EXECUTABLE above)
+          env = {
+            CODEX_PATH = function()
+              return vim.fn.exepath("codex")
+            end,
+          },
+        }),
         agy = function()
           return M.adapter({
             name = "agy",
