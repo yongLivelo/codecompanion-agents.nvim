@@ -1241,12 +1241,39 @@ local function session_picker()
   end)
 end
 
+-- An agent's popup takes the keyboard, so it opens only once you haven't pressed a key for a second:
+-- letters you were typing would filter its list and Enter would pick the match. It also waits for an
+-- open vim.ui.select or input popup: Snacks closes an open select instead of opening a second one.
+local POPUP_IDLE_MS = 1000
+local last_key = 0 -- set by patch_connection's vim.on_key
+local function when_free(open)
+  local function try()
+    local popup_open = vim.fn.mode() == "c" -- the command line, or an input() in it
+      or #Snacks.picker.get({ source = "select" }) > 0
+      or vim.iter(vim.api.nvim_tabpage_list_wins(0)):any(function(win)
+        return vim.bo[vim.api.nvim_win_get_buf(win)].filetype == "snacks_input"
+      end)
+    if popup_open or vim.uv.now() - last_key < POPUP_IDLE_MS then
+      return vim.defer_fn(try, 100)
+    end
+    open()
+  end
+  vim.schedule(try)
+end
+
 -- Answer an agent's `elicitation/create` with popups (questions.lua)
 local function answer_elicitation(conn, msg)
   alert(conn.adapter.formatted_name, "Has a question", "waiting")
-  require("codecompanion_agents.questions").answer(msg.params or {}, function(result)
+  local turn = conn._active_prompt
+  local function reply(result)
     conn:send_result(msg.id, result)
     alert(nil, nil, "working")
+  end
+  when_free(function()
+    if turn and turn.options and turn.options.status == "cancelled" then
+      return reply({ action = "cancel" }) -- you stopped the agent before its question could open
+    end
+    require("codecompanion_agents.questions").answer(msg.params or {}, reply)
   end)
 end
 
@@ -1492,6 +1519,11 @@ end
 -- closes). Hide sessions that are open in any chat from the pickers, and when `/resume` (only allowed
 -- before the first message) loads another session, delete the chat's empty one, so resuming just switches.
 local function patch_connection()
+  vim.on_key(function(_, typed)
+    if typed ~= "" then -- not keys a mapping or plugin feeds
+      last_key = vim.uv.now()
+    end
+  end, vim.api.nvim_create_namespace("codecompanion_agents_last_key"))
   local Connection = require("codecompanion.acp")
   -- CodeCompanion keeps a dead agent's process handle and resumes requests waiting on it with nil
   -- before it marks the connection down; a request then written to it is never answered (session/load
@@ -1516,18 +1548,21 @@ local function patch_connection()
     end, session_list(self, opts))
   end
   -- Permission requests (accept / always accept / reject / cancel) are answered with keys typed in
-  -- the chat (g1..g4); also offer the same choices as a popup. Whichever is used first wins.
+  -- the chat (g1..g4); also offer the same choices as a popup (when_free). Whichever is used first wins.
   local approval = require("codecompanion.interactions.chat.helpers.approval_prompt")
   local request = approval.request
   function approval.request(chat, opts)
     local on_done = request(chat, opts) -- also prepends the "view" choice to opts.choices
-    local answered = false
+    local answered, popup = false, nil
     alert(chat.adapter.formatted_name, "Needs your approval", "waiting")
     vim.api.nvim_create_autocmd("User", {
       pattern = "CodeCompanionToolApprovalFinished",
       callback = function(ev)
         if ev.data and ev.data.bufnr == chat.bufnr then
           answered = true
+          if popup and not popup.closed then
+            popup:close() -- answered with a key, or the agent was stopped
+          end
           alert(nil, nil, "working")
           return true
         end
@@ -1535,11 +1570,11 @@ local function patch_connection()
     })
     -- first line of the request as plain text: drop markdown emphasis and backslash escapes
     local what = vim.trim(((opts.prompt or ""):gsub("[`*]", ""):gsub("\\(%p)", "%1")):match("[^\n]*"))
-    vim.schedule(function()
+    when_free(function()
       if answered then
         return
       end
-      vim.ui.select(opts.choices, {
+      popup = vim.ui.select(opts.choices, {
         prompt = (opts.title or "Permission") .. (what ~= "" and (": " .. what) or ""),
         format_item = function(choice)
           return ("%s  (%s)"):format(choice.label, choice.keymap)

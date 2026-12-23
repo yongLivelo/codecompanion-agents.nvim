@@ -3,7 +3,7 @@
 # The AI chat's plain modules, without the plugins or any agent (`nvim -l`, under a second):
 # lua/codecompanion_agents/usage_limit.lua reads Claude's "resets 7pm (Asia/Manila)" / "7:30am" / "resets <date>, 3am",
 # Codex's "try again at 8:15 PM." (also with a date), nothing from another error, a reset across a
-# DST change in the right hour, and tells a limit without a time (agy's) from other errors;
+# DST change in the right hour, one just past as due now, and tells a limit without a time (agy's) from other errors;
 # lua/codecompanion_agents/questions.lua answers a form with scripted popups: fields in natural order (question_2
 # before question_10), a non-number (or a fraction for an integer) asked again, multi-select,
 # "Type my own answer" landing in the <key>_custom field (Esc there cancels), cancel, every field skipped sending an empty object (not []), and JSON nulls
@@ -43,6 +43,12 @@ put(at("Internal error: connection reset"))
 -- DST ends Nov 1, 2026 (the test runs in America/Los_Angeles): 7pm on Nov 2 is 19:00 standard time
 put(at("You've hit your weekly limit · resets Nov 2, 7pm (America/Los_Angeles)",
   os.time({ year = 2026, month = 10, day = 31, hour = 12, min = 0, sec = 0 })))
+-- just past: that reset, not tomorrow's (also across midnight); 10 minutes past: tomorrow
+local late = {}
+for _, r in ipairs({ { "12pm", 0 }, { "12pm", 20 }, { "12pm", 600 }, { "11:59pm", 12 * 3600 + 30 } }) do
+  table.insert(late, limit.reset_in("You've hit your 5-hour limit · resets " .. r[1] .. " (Asia/Manila)", now + r[2]))
+end
+local just_past = table.concat(late, " ")
 put(tostring(limit.is_limit("You have exhausted your quota on this model.")) .. " "
   .. tostring(limit.is_limit("Internal error: connection reset")))
 
@@ -172,6 +178,7 @@ put(table.concat(answers, ","))
 put(saved_chats.merge({}, { { agent = "claude_code", session = "s", used = true, draft = "", limit_at = 1700000000 } }, {})[1].limit_at)
 put(saved_chats.merge({}, { { agent = "opencode", session = "s", used = true, draft = "", cwd = "/origin" } }, {})[1].cwd)
 put(table.concat(esc_own, " "))
+put(just_past)
 -- `@` file search: the link each typed text gets first (or how many items), and the columns it replaces
 vim.fn.chdir(vim.env.FILES)
 local source = require("codecompanion_agents.chat_files").new()
@@ -218,10 +225,11 @@ check "cancel,cancel,cancel" "${got[23]:-}" 'a question form with a field that i
 check "1700000000" "${got[24]:-}" 'a chat waiting for a usage-limit reset saves when "continue" goes out'
 check "/origin" "${got[25]:-}" 'a used chat saves the folder its session belongs to'
 check '{"action":"cancel"} {"action":"cancel"}' "${got[26]:-}" 'Esc in "Type my own answer" cancels, from a single choice and a multi-select'
-check "[@src/init.lua](src/init.lua) 2:4-2:13" "${got[27]:-}" '@ search: the best match replaces the typed text from the @ to the cursor'
-check "0" "${got[28]:-}" '@ search: a space ends what is searched'
-check "[@my note.txt](<my note.txt>) 2:0-2:7" "${got[29]:-}" '@ search: a path with a space goes in <>'
-check "0" "${got[30]:-}" '@ search: an @ inside a word finds nothing'
+check "0 0 85800 0" "${got[27]:-}" 'a reset less than 10 min past is due now, also across midnight; later it means tomorrow'
+check "[@src/init.lua](src/init.lua) 2:4-2:13" "${got[28]:-}" '@ search: the best match replaces the typed text from the @ to the cursor'
+check "0" "${got[29]:-}" '@ search: a space ends what is searched'
+check "[@my note.txt](<my note.txt>) 2:0-2:7" "${got[30]:-}" '@ search: a path with a space goes in <>'
+check "0" "${got[31]:-}" '@ search: an @ inside a word finds nothing'
 
 [ "$fails" = 0 ] && echo "ok: ai modules"
 exit "$fails"

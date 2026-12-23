@@ -29,8 +29,8 @@ function M.reset_in(text, now)
   t.isdst = nil -- let os.time work out DST for the reset time, not copy today's (an hour off across a change)
   t.hour, t.min, t.sec = tonumber(h) % 12 + (ampm == "pm" and 12 or 0), tonumber(m) or 0, 0
   if not mon then
-    local at = os.time(t)
-    return ((at > now) and at or at + 86400) - now -- a time already past today means tomorrow
+    local wait = (os.time(t) - now) % 86400 -- a time already past today means tomorrow
+    return wait > 86400 - 600 and 0 or wait -- but one just past (under 10 min) is that reset: try now
   end
   t.month, t.day, t.year = MONTHS[mon:sub(1, 3)], tonumber(day), tonumber(year) or t.year
   local at = os.time(t)

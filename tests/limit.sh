@@ -2,7 +2,7 @@
 
 # Auto "continue" after a usage limit (continue_after_limit in
 # lua/codecompanion_agents/init.lua), in headless Neovim with vim.defer_fn captured: a
-# Claude-style "limit · resets 7pm (Asia/Manila)" error schedules "continue" a minute after 19:00,
+# Claude-style "limit · resets 7pm (Asia/Manila)" error schedules "continue" a minute after the reset,
 # checked against the clock a minute at a time (timers pause while the laptop sleeps); writing in the
 # chat first cancels it; agy's quota error, which gives no time, is retried in 30 min; any other error
 # schedules nothing; a chat busy with a turn the agent started itself waits on, then gets it; a new
@@ -33,21 +33,22 @@ local function fail(msg)
   timers = {}
   Handler.new(chat):handle_error(msg)
 end
--- 1: scheduled for 19:01; before then a timer only waits again (a sleeping laptop pauses timers,
--- not the clock), at 19:01 it sends "continue"
-fail("Internal error: You've hit your 5-hour limit · resets 7pm (Asia/Manila)")
-local t = os.date("*t"); t.hour, t.min, t.sec = 19, 1, 0
-local target = os.time(t); if target - os.time() <= 60 then target = target + 86400 end
-table.insert(out, notes[#notes]:match("goes out at (%d+:%d+)") or notes[#notes])
-timers[1].fn() -- a minute later, long before 19:01
+local reset = os.time() + 2 * 3600 -- the wait is the same whatever time the test runs
+local resets = os.date("%I:%M%p", reset):lower()
+local target = reset - reset % 60 + 60
+-- 1: scheduled for a minute after the reset; before then a timer only waits again (a sleeping laptop pauses timers,
+-- not the clock), then it sends "continue"
+fail("Internal error: You've hit your 5-hour limit · resets " .. resets .. " (Asia/Manila)")
+table.insert(out, notes[#notes]:match("goes out at (%d+:%d+)") == os.date("%H:%M", target) and "on time" or notes[#notes])
+timers[1].fn() -- a minute later, long before the reset
 table.insert(out, tostring(#timers == 2 and #sent == 0))
-os.time = function(tt) return tt and real_time(tt) or target end -- the laptop wakes after 19:01
+os.time = function(tt) return tt and real_time(tt) or target end -- the laptop wakes after the reset
 timers[2].fn()
 os.time = real_time
 table.insert(out, sent[1] or "nothing sent")
 -- 2: writing in the chat first cancels it
 chat.ui.input:clear()
-fail("You've hit your 5-hour limit · resets 7pm (Asia/Manila)")
+fail("You've hit your 5-hour limit · resets " .. resets .. " (Asia/Manila)")
 require("codecompanion.interactions.chat").submit(chat) -- the class method: you pressed send
 timers[1].fn()
 table.insert(out, tostring(#sent))
@@ -67,18 +68,18 @@ table.insert(out, #timers .. " " .. limit_notes)
 -- on, before the reset and at it, and "continue" goes out once that turn ends
 chat.ui.input:clear()
 sent = {}
-fail("You've hit your 5-hour limit · resets 7pm (Asia/Manila)")
+fail("You've hit your 5-hour limit · resets " .. resets .. " (Asia/Manila)")
 chat.current_request = {}
-timers[1].fn() -- busy, long before 19:01
+timers[1].fn() -- busy, long before the reset
 local waited = #timers == 2
 os.time = function(tt) return tt and real_time(tt) or target end
-if timers[2] then timers[2].fn() end -- busy at 19:01
+if timers[2] then timers[2].fn() end -- busy at the reset
 vim.defer_fn(function() chat.current_request = nil end, 500) -- the agent's turn ends
 vim.wait(3000, function() return #sent > 0 end)
 os.time = real_time
 table.insert(out, tostring(waited) .. " " .. (sent[1] or "nothing sent"))
 -- 6: a new chat replaces the waiting one: the toast says its "continue" goes with it
-fail("You've hit your 5-hour limit · resets 7pm (Asia/Manila)")
+fail("You've hit your 5-hour limit · resets " .. resets .. " (Asia/Manila)")
 chat.ui.input:clear()
 table.insert(chat.messages, { role = "user", content = "sent" }) -- a used chat
 vim.cmd("CodeCompanionChat adapter=opencode")
@@ -121,7 +122,7 @@ cd "$work/project" || exit 1
 XDG_STATE_HOME="$work/state" OUT="$work/out" timeout 60 env -u TMUX nvim --headless -u "$repo/tests/init.lua" -c "luafile $work/t.lua" >/dev/null 2>&1
 mapfile -t got <"$work/out" 2>/dev/null
 source "$repo/tests/lib.sh"
-check "19:01" "${got[0]:-}" 'resets 7pm: "continue" is announced for 19:01'
+check "on time" "${got[0]:-}" '"continue" is announced for a minute after the reset'
 check "true" "${got[1]:-}" 'before then a timer only waits again'
 check "continue" "${got[2]:-}" '"continue" is sent when the timer fires'
 check "1" "${got[3]:-}" 'writing in the chat first cancels it'
