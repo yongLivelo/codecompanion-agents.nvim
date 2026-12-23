@@ -1291,19 +1291,19 @@ end
 -- Esc twice (within a second) stops a running agent, like the agent TUIs; `q` still works too.
 local esc_pressed_at = 0
 -- Usage limit: a turn that fails on a subscription's usage limit gets "continue" sent in its chat a
--- minute after the reset, unless you write in that chat first. usage_limit.lua reads the
+-- minute after the reset, unless you send a prompt in that chat first. usage_limit.lua reads the
 -- reset from the error; a limit that doesn't say when (agy's) is retried every 30 min.
 local usage_limit = require("codecompanion_agents.usage_limit")
 local LIMIT_RETRY = 30 * 60
 
--- sends "continue" in `chat` at `at` (os.time) unless you write in it first. chat._limit_wait.at is
+-- sends "continue" in `chat` at `at` (os.time) unless you send a prompt in it first. chat._limit_wait.at is
 -- saved with the chat (save_chats), so a restored chat waits on (restore_chats)
 local function continue_at(chat, at)
   local token = { at = at }
   chat._limit_wait = token
   local function check()
     if chat._limit_wait ~= token or not chat_by_bufnr(chat.bufnr) then
-      return -- you wrote in it or closed it
+      return -- you sent a prompt in it or closed it
     end
     -- a timer stops while the laptop sleeps and the clock doesn't: wait a minute at a time
     if os.time() < at then
@@ -1318,14 +1318,19 @@ local function continue_at(chat, at)
       return vim.defer_fn(check, 1000)
     end
     chat._limit_wait = nil
-    if chat.ui.input:get_prompt() ~= "" then
-      return vim.notify(
-        chat.adapter.formatted_name .. "'s limit has reset; your prompt is waiting in the chat",
-        vim.log.levels.INFO
-      )
-    end
-    chat.ui.input:add_prompt("continue")
+    -- text you typed and didn't send stays in the prompt, the cursor where it was
+    local input = chat.ui.input
+    local draft = vim.list_slice(input:get_lines(), input:_get_context_length() + 1)
+    local cursor = input:is_visible() and vim.api.nvim_win_get_cursor(input.winnr)
+    input:clear_prompt()
+    input:add_prompt("continue")
     chat:submit()
+    if vim.trim(table.concat(draft)) ~= "" then
+      input:add_prompt(table.concat(draft, "\n"))
+      if cursor and input:is_visible() then
+        pcall(vim.api.nvim_win_set_cursor, input.winnr, cursor)
+      end
+    end
   end
   vim.defer_fn(check, 60000)
 end
@@ -1338,7 +1343,7 @@ local function continue_after_limit(chat, err)
   end
   local at = wait and now + wait + 60 or now + LIMIT_RETRY
   vim.notify(
-    ('%s hit its usage limit%s: "continue" goes out at %s unless you write in this chat first'):format(
+    ('%s hit its usage limit%s: "continue" goes out at %s unless you send a prompt in this chat first'):format(
       chat.adapter.formatted_name,
       wait and "" or " without saying when it resets (tried every 30 min)",
       os.date(at - now > 86400 and "%b %d %H:%M" or "%H:%M", at)
@@ -1634,7 +1639,7 @@ local function patch_connection()
     if self._loading or self._drawing then
       return vim.notify("Wait until the chat's history is shown, then send", vim.log.levels.WARN)
     end
-    self._limit_wait = nil -- you wrote in the chat: no automatic "continue"
+    self._limit_wait = nil -- you sent a prompt: no automatic "continue"
     return submit(self, ...)
   end
   -- gx empties the messages is_used() looks for, but the agent's session still holds the conversation:

@@ -3,8 +3,8 @@
 # Auto "continue" after a usage limit (continue_after_limit in
 # lua/codecompanion_agents/init.lua), in headless Neovim with vim.defer_fn captured: a
 # Claude-style "limit · resets 7pm (Asia/Manila)" error schedules "continue" a minute after the reset,
-# checked against the clock a minute at a time (timers pause while the laptop sleeps); writing in the
-# chat first cancels it; agy's quota error, which gives no time, is retried in 30 min; any other error
+# checked against the clock a minute at a time (timers pause while the laptop sleeps); sending a
+# prompt first cancels it, an unsent draft doesn't and stays; agy's quota error, which gives no time, is retried in 30 min; any other error
 # schedules nothing; a chat busy with a turn the agent started itself waits on, then gets it; a new
 # chat replacing a waiting one says its "continue" is cancelled; a saved chat whose reset passed while
 # Neovim was closed gets its "continue" once restored.
@@ -23,7 +23,10 @@ local notes, timers, sent, out = {}, {}, {}, {}
 vim.notify = function(msg) table.insert(notes, msg) end
 vim.cmd("CodeCompanionChat adapter=opencode")
 local chat = require("codecompanion").last_chat()
-chat.submit = function(self) table.insert(sent, self.ui.input:get_prompt()) end -- not really sent
+chat.submit = function(self) -- not really sent
+  table.insert(sent, self.ui.input:get_prompt())
+  self.ui.input:clear_prompt()
+end
 local defer, real_time = vim.defer_fn, os.time
 vim.defer_fn = function(fn, ms) -- ours step a minute at a time; CodeCompanion sets short ones too
   if ms >= 60000 then table.insert(timers, { fn = fn, ms = ms }) else defer(fn, ms) end
@@ -78,7 +81,16 @@ vim.defer_fn(function() chat.current_request = nil end, 500) -- the agent's turn
 vim.wait(3000, function() return #sent > 0 end)
 os.time = real_time
 table.insert(out, tostring(waited) .. " " .. (sent[1] or "nothing sent"))
--- 6: a new chat replaces the waiting one: the toast says its "continue" goes with it
+-- 6: a draft you typed but didn't send: "continue" goes out alone, the draft and its cursor stay
+sent = {}
+fail("You've hit your 5-hour limit · resets " .. resets .. " (Asia/Manila)")
+vim.api.nvim_buf_set_lines(chat.ui.input.bufnr, 0, -1, false, { "half a", " thought " })
+vim.api.nvim_win_set_cursor(chat.ui.input.winnr, { 1, 3 })
+os.time = function(tt) return tt and real_time(tt) or target end
+timers[1].fn()
+os.time = real_time
+table.insert(out, table.concat(sent, ",") .. "|" .. table.concat(chat.ui.input:get_lines(), "/") .. "|" .. table.concat(vim.api.nvim_win_get_cursor(chat.ui.input.winnr), ","))
+-- 7: a new chat replaces the waiting one: the toast says its "continue" goes with it
 fail("You've hit your 5-hour limit · resets " .. resets .. " (Asia/Manila)")
 chat.ui.input:clear()
 table.insert(chat.messages, { role = "user", content = "sent" }) -- a used chat
@@ -129,9 +141,10 @@ check "1" "${got[3]:-}" 'writing in the chat first cancels it'
 check "true 1" "${got[4]:-}" 'agy: a quota error without a time is tried again in 30 min'
 check "0 0" "${got[5]:-}" 'any other error schedules nothing'
 check "true continue" "${got[6]:-}" 'a chat busy with a turn the agent started waits on, then gets "continue"'
-case ${got[7]:-} in
+check "continue|half a/ thought |1,3" "${got[7]:-}" 'an unsent draft does not stop "continue", and stays with its cursor'
+case ${got[8]:-} in
 "Closed OpenCode · "*'its "continue" after the usage limit is cancelled'*) check yes yes 'a waiting chat replaced by a new one: the toast says "continue" is cancelled' ;;
-*) check 'its "continue" … is cancelled' "${got[7]:-}" 'a waiting chat replaced by a new one: the toast says "continue" is cancelled' ;;
+*) check 'its "continue" … is cancelled' "${got[8]:-}" 'a waiting chat replaced by a new one: the toast says "continue" is cancelled' ;;
 esac
 check "ses_waiting continue" "$(cat "$work/out2" 2>/dev/null)" 'a restored chat whose limit has reset gets "continue"'
 
