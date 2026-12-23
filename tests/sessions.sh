@@ -17,6 +17,7 @@ repo=$(dirname -- "$(readlink -f -- "$0")")/..
 work=$(mktemp -d "${TMPDIR:-/tmp}/cc-sessions-test.XXXXXX") || exit 1
 trap 'rm -rf -- "$work"' EXIT
 mkdir -p "$work/project" "$work/state"
+export OPENCODE_DB="$work/state/opencode.db" # as tests/init.lua sets it: the sessions made below are for that Neovim
 
 cat >"$work/t.lua" <<'LUA'
 local notes = {}

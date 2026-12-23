@@ -11,6 +11,10 @@ for _, name in ipairs({ "plenary.nvim", "nvim-treesitter", "snacks.nvim", "codec
   vim.opt.rtp:prepend(lazy .. "/" .. name)
 end
 vim.opt.rtp:prepend(repo)
+-- OpenCode saves its sessions in the test's own folder: they would pile up in your real store
+local store = vim.env.XDG_STATE_HOME or vim.fn.tempname()
+vim.fn.mkdir(store, "p")
+vim.env.OPENCODE_DB = store .. "/opencode.db"
 vim.g.mapleader = " "
 
 require("snacks").setup({ picker = { enabled = true }, notifier = { enabled = true } })
