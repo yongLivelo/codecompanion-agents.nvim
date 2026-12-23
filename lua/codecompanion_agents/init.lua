@@ -1379,8 +1379,8 @@ end
 -- result ends: the only usage_update that has a cost.
 -- shortcut: Claude Code only, the one agent known to start turns and to mark their end; add another
 -- agent's end marker when it does too
-local OWN_TURN_UPDATES =
-  { agent_message_chunk = true, agent_thought_chunk = true, tool_call = true, tool_call_update = true }
+-- no tool_call_update: a turn never starts with one, but Claude sends a call you stopped its last one
+local OWN_TURN_UPDATES = { agent_message_chunk = true, agent_thought_chunk = true, tool_call = true }
 -- a turn that is only a banner (usage limit, sign in) gets no usage_update with a cost, so it also
 -- ends once the agent has sent nothing for this long (a running tool reports progress meanwhile)
 local OWN_TURN_QUIET_MS = 2 * 60 * 1000
@@ -1596,6 +1596,15 @@ local function patch_connection()
     self._limit_wait = nil -- you wrote in the chat: no automatic "continue"
     return submit(self, ...)
   end
+  -- gx empties the messages is_used() looks for, but the agent's session still holds the conversation:
+  -- mark it as a real one, so it is never deleted as an unused chat's empty session
+  local clear = Chat.clear
+  function Chat:clear()
+    if self.acp_connection and is_used(self) then
+      self.acp_connection._loaded_session = true
+    end
+    return clear(self)
+  end
   local Handler = require("codecompanion.interactions.chat.acp.handler")
   local handle_error = Handler.handle_error
   function Handler:handle_error(err)
@@ -1779,11 +1788,11 @@ local function restore_chats(open_default)
   local function rank(entry)
     return (entry.visible and 2 or 0) + (entry.sessionId and 1 or 0)
   end
-  local ordered = {} -- by rank, else in saved order (table.sort isn't stable)
+  local ordered = {} -- by rank, else the last saved first (table.sort isn't stable)
   for r = 3, 0, -1 do
-    for _, entry in ipairs(saved) do
-      if rank(entry) == r then
-        table.insert(ordered, entry)
+    for i = #saved, 1, -1 do
+      if rank(saved[i]) == r then
+        table.insert(ordered, saved[i])
       end
     end
   end

@@ -5,11 +5,12 @@
 # progress refuses it), the zoom tab (:CodeCompanionZoom in and out), a saved session the agent no
 # longer has (skipped without an error, its draft kept; still loaded when the session listing
 # fails; kept, not called gone, when it is listed but its load fails), and an unsent prompt saved on quit and put back by <leader>ac in a fresh Neovim, also
-# after a side chat with its own unsent prompt in a Neovim that never restored (the shown one comes
-# back, the side one stays saved), and that a :cd before quitting leaves
+# after a side chat with its own unsent prompt in a Neovim that never restored (the side one, saved
+# last, comes back, the first one stays saved), and that a :cd before quitting leaves
 # the other folder's saved chats alone, and that a chat another Neovim (which restored the same
 # folder too) saved meanwhile is kept, also when both quit at the same moment, and that quitting
-# while a saved session still loads doesn't delete it as an unused chat's empty session, and that
+# while a saved session still loads doesn't delete it as an unused chat's empty session, nor does
+# quitting or loading another session after gx cleared a used chat, and that
 # closing a chat while its saved session still loads gives no error and the restore toast finishes,
 # and that text typed in a restoring chat's prompt survives typing on while its history is drawn,
 # and that a hidden saved chat without a title (its agent never named it) restores without an error,
@@ -345,6 +346,49 @@ vim.api.nvim_create_autocmd("VimLeavePre", { callback = function() -- runs after
 end })
 vim.cmd("qa!")
 LUA
+# gx empties a chat's messages, but its session is still the real conversation: neither quitting nor
+# loading another session deletes it. MODE: unused (its empty session is deleted), quit or load
+cat >"$work/cleared.lua" <<'LUA'
+vim.notify = function() end
+vim.cmd("CodeCompanionChat adapter=opencode")
+local chat = require("codecompanion").last_chat()
+vim.wait(20000, function()
+  return chat.acp_connection and chat.acp_connection.session_id ~= nil
+end)
+local conn = chat.acp_connection
+pcall(conn.send_rpc_request, conn, { method = "session/delete", params = { sessionId = conn.session_id }, timeout = 5000 })
+local deleted = {}
+local C = require("codecompanion.acp")
+local rpc = C.send_rpc_request
+C.send_rpc_request = function(self, o)
+  if o.method == "session/delete" then return table.insert(deleted, o.params.sessionId) end
+  if o.method == "session/load" then return {} end
+  return rpc(self, o)
+end
+conn.session_id = "ses_real"
+conn._agent_info.agentCapabilities.sessionCapabilities = { delete = {} } -- as Claude Code
+local function prompts()
+  return #vim.tbl_filter(function(m) return m.role == "user" end, chat.messages)
+end
+local before = 0
+if vim.env.MODE ~= "unused" then
+  chat:add_message({ role = "user", content = "a long conversation" })
+  before = prompts()
+  vim.api.nvim_set_current_win(chat.ui.winnr)
+  vim.api.nvim_feedkeys("gx", "mx", false)
+end
+local after, loaded = prompts(), nil
+if vim.env.MODE == "load" then
+  require("codecompanion.utils.async").sync(function()
+    loaded = conn:load_session("ses_next", { on_session_update = function() end })
+  end)()
+  vim.wait(5000, function() return loaded ~= nil end)
+end
+vim.api.nvim_create_autocmd("VimLeavePre", { callback = function() -- runs after the plugin's
+  vim.fn.writefile({ ("%d %d %s [%s]"):format(before, after, tostring(loaded), table.concat(deleted, ",")) }, vim.env.OUT)
+end })
+vim.cmd("qa!")
+LUA
 # restore here, then :cd into a folder with its own saved chats and quit: that folder's record must
 # keep its chats (this Neovim restored another folder's record, not that one)
 cat >"$work/cdquit.lua" <<'LUA'
@@ -554,6 +598,10 @@ echo '[{"agent":"opencode","visible":false,"draft":"hidden draft"}]' >"$hidden_r
 echo '[{"agent":"opencode","visible":false,"draft":"hidden draft"}]' >"$hidden_record"
 (cd "$work/hidden" && OUT="$work/out14" timeout 60 env -u TMUX nvim --headless -u "$repo/tests/init.lua" -c "luafile $work/hidden.lua" >/dev/null 2>&1)
 (cd "$work/reopen" && OUT="$work/out5" timeout 60 env -u TMUX nvim --headless -u "$repo/tests/init.lua" -c "luafile $work/quitload.lua" >/dev/null 2>&1)
+mkdir -p "$work/cleared"
+for mode in unused quit load; do
+  (cd "$work/cleared" && MODE=$mode OUT="$work/out17$mode" timeout 60 env -u TMUX nvim --headless -u "$repo/tests/init.lua" -c "luafile $work/cleared.lua" >/dev/null 2>&1)
+done
 (cd "$work/reopen" && timeout 60 env -u TMUX nvim --headless -u "$repo/tests/init.lua" -c "luafile $work/reopen.lua" >/dev/null 2>&1)
 mapfile -t gone <"$work/out3" 2>/dev/null
 mapfile -t listfail <"$work/out4" 2>/dev/null
@@ -578,12 +626,12 @@ check "1 open, OpenCode is still working: stop it first (Esc Esc)" "${got[2]:-}"
   'a turn in progress refuses <leader>an before a chat is made'
 check "2 tabs, 2 windows, second" "${got[3]:-}" 'zoom puts the chat and its prompt alone in a new tab'
 check "1 tabs, 4 windows, second" "${got[4]:-}" 'zoom again closes that tab and shows the chat in its pane'
-check "half-written|question" "${again[0]:-}" \
-  'one chat per Neovim: the shown unsent prompt is back after a restart'
+check "side question" "${again[0]:-}" \
+  'one chat per Neovim: of two chats saved while shown, the last one is back after a restart'
 check "1" "${again[1]:-}" 'and its chat is shown'
 case $(cat "$project_record" 2>/dev/null) in
-*'"side question"'*'"half-written\nquestion"'* | *'"half-written\nquestion"'*'"side question"'*) check yes yes 'the side chat from a Neovim that never restored stays saved' ;;
-*) check yes no 'the side chat from a Neovim that never restored stays saved' ;;
+*'"side question"'*'"half-written\nquestion"'* | *'"half-written\nquestion"'*'"side question"'*) check yes yes 'the side chat from a Neovim that never restored and the first chat are both saved' ;;
+*) check yes no 'the side chat from a Neovim that never restored and the first chat are both saved' ;;
 esac
 
 case $(cat "$sub_record" 2>/dev/null) in
@@ -665,6 +713,9 @@ case $(cat "$work/out9close.record" 2>/dev/null) in
 *) check yes no 'closing the chat whose agent did not start keeps the saved chat for next time' ;;
 esac
 check "" "${quitload[0]-missing}" 'quitting while a saved session loads does not delete that session'
+check "0 0 nil [ses_real]" "$(cat "$work/out17unused" 2>/dev/null)" "quitting deletes an unused chat's empty session"
+check "1 0 nil []" "$(cat "$work/out17quit" 2>/dev/null)" 'quitting after gx cleared a used chat does not delete its session'
+check "1 0 true []" "$(cat "$work/out17load" 2>/dev/null)" 'nor does loading another session after gx'
 check '[["ses_saved","new draft"]]' "$(python3 -c 'import json,sys; print(json.dumps([[e.get("sessionId"), e.get("draft")] for e in json.load(open(sys.argv[1]))], separators=(",", ":")))' "$reopen_record" 2>/dev/null)" \
   'a saved session open again in a Neovim that never restored is saved once, with its new draft'
 

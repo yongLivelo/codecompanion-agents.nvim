@@ -27,7 +27,7 @@ That is the whole setup: the plugin's `lazy.lua` brings CodeCompanion (`^20`) wi
 
 | Key | What |
 | --- | --- |
-| `<leader>ac` | toggle the chat; the first time, reopen this folder's saved chat (or a new one) |
+| `<leader>ac` | toggle the chat; the first time, reopen the chat last shown in this folder (or a new one) |
 | `<leader>an` / `<leader>ah` | new chat / new chat with a chosen agent (replacing the open one) |
 | `<leader>aa` (visual) | add the selection to the chat |
 | `<leader>as` | session picker: all agents' sessions |
@@ -88,7 +88,7 @@ Call `require("codecompanion_agents").setup(opts)` at startup, then
 | `patch()` | hooks into CodeCompanion; call right after `require("codecompanion").setup()` |
 | `adapter(a)` | adds form/url elicitation, the workmux shim on `PATH` and `agent_env` to an ACP adapter |
 | `codecompanion_opts()` | the default CodeCompanion options (four adapters, prompt split, triggers, chat keymaps) |
-| `toggle()` | toggle the chat; with none open, reopen this folder's saved chat (or a new one) |
+| `toggle()` | toggle the chat; with none open, reopen the chat last shown in this folder (or a new one) |
 | `new_chat(adapter?)` / `new_chat_with_agent()` | a new chat (replacing the open one, or refused with why) / the same after picking an agent |
 | `sessions()` | session picker: all agents' sessions for `:pwd` |
 | `zoom()`, `find_prompt()` | see Features |

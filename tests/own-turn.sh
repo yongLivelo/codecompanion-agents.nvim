@@ -5,7 +5,8 @@
 # lua/codecompanion_agents/init.lua and show in the chat as a turn (working, then done, saved in
 # the chat's messages), ended by the result's usage_update (the one with a cost), or, for a turn
 # that is only a banner and gets none, once the agent goes quiet. Another
-# session's messages, and another agent's, start none. A fake connection, no agent.
+# session's messages, another agent's, and the last update of a tool call you stopped start none.
+# A fake connection, no agent.
 # Runs with tests/init.lua.
 # usage: tests/own-turn.sh
 
@@ -77,6 +78,9 @@ chunk(" (Asia/Manila)")
 vim.wait(60)
 table.insert(out, tostring(chat.current_request ~= nil))
 table.insert(out, tostring(vim.wait(1000, function() return chat.current_request == nil and conn._active_prompt == nil end)))
+-- Esc Esc during a tool call: Claude still sends that call's final "failed" once the turn is over
+update({ sessionUpdate = "tool_call_update", toolCallId = "t1", status = "failed" })
+table.insert(out, tostring(conn._active_prompt == nil and chat.current_request == nil))
 vim.fn.writefile(out, vim.env.OUT)
 vim.cmd("qa!")
 LUA
@@ -96,6 +100,7 @@ check "Started,Finished" "${got[6]:-}" 'reported as a request (spinner, alerts, 
 check "true" "${got[7]:-}" "another agent's message starts no turn"
 check "true" "${got[8]:-}" 'a turn with no cost update stays open while the agent still sends'
 check "true" "${got[9]:-}" 'then ends once the agent goes quiet'
+check "true" "${got[10]:-}" 'the last update of a stopped tool call starts no turn'
 
 [ "$fails" = 0 ] && echo "ok: codecompanion own turn"
 exit "$fails"
