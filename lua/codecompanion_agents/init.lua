@@ -395,6 +395,18 @@ end
 
 local render_loaded -- defined with load_into below
 
+-- What you wrote in a chat and the agent hasn't got: a prompt queued during a turn, then the draft
+local function unsent(chat)
+  local input = chat.ui.input
+  -- a killed terminal unloads the prompt buffers before the chats are saved
+  local draft = vim.api.nvim_buf_is_loaded(input.bufnr) and input:get_prompt() or chat._draft or ""
+  local pending_draw = chat._loaded or chat._drawing
+  if draft == "" and pending_draw then -- loaded but not drawn yet: its draft goes in when it is
+    draft = pending_draw.draft or ""
+  end
+  return chat._btw and vim.trim(chat._btw .. "\n\n" .. draft) or draft
+end
+
 -- One chat per Neovim: a new chat replaces the open one (its session stays with the agent, so
 -- <leader>as reopens it), unless that would lose something. Why the open chat can't make way for
 -- `new` and that chat, or nil.
@@ -408,8 +420,7 @@ local function occupied(new)
       if chat.current_request or chat._turn_in_progress or chat.tool_orchestrator or chat._btw then
         return name .. " is still working: stop it first (Esc Esc)", chat
       end
-      local input = chat.ui.input
-      if vim.api.nvim_buf_is_loaded(input.bufnr) and input:get_prompt() ~= "" then
+      if unsent(chat) ~= "" then
         return name .. " has an unsent prompt: send or clear it first", chat
       end
     end
@@ -1114,8 +1125,23 @@ local function session_picker()
         -- an open chat closed since the picker opened: reopen its session, if it has one and its
         -- agent is one of `agents` (a new chat's session went with it)
         if chat or (agent and item.sessionId) then
-          local opened, why =
-            open_session({ agent = agent, chat = chat, session = { sessionId = item.sessionId, title = item.title } })
+          local opened, why
+          opened, why = open_session(
+            { agent = agent, chat = chat, session = { sessionId = item.sessionId, title = item.title } },
+            nil,
+            function(ok, failure)
+              if not ok and chat_by_bufnr(opened.bufnr) then -- not one you closed while it loaded
+                vim.notify(
+                  ("Couldn't open %s: %s"):format(
+                    item.title,
+                    failure == "no_start" and "the agent isn't running"
+                      or "the agent couldn't load it, so this is a new session"
+                  ),
+                  vim.log.levels.WARN
+                )
+              end
+            end
+          )
           if not opened then
             vim.notify(why, vim.log.levels.WARN)
           end
@@ -1404,6 +1430,7 @@ local function start_own_turn(conn)
   if
     conn.adapter.name ~= "claude_code"
     or conn._loading_session
+    or conn._stopped_prompt -- the rest of a prompt you stopped, not a turn of its own
     or not chat
     or chat.acp_connection ~= conn
     or chat.current_request
@@ -1483,14 +1510,9 @@ local function patch_connection()
   local session_list = Connection.session_list
   Connection._raw_session_list = session_list
   function Connection:session_list(opts)
-    local open = { [self.session_id or ""] = true }
-    for _, chat in ipairs(open_chats()) do
-      if chat.acp_connection and chat.acp_connection.session_id then
-        open[chat.acp_connection.session_id] = true
-      end
-    end
+    local open = chats_by_session()
     return vim.tbl_filter(function(s)
-      return not open[s.sessionId]
+      return not open[s.sessionId] and s.sessionId ~= self.session_id
     end, session_list(self, opts))
   end
   -- Permission requests (accept / always accept / reject / cancel) are answered with keys typed in
@@ -1571,6 +1593,22 @@ local function patch_connection()
     end
     return result
   end
+  -- a prompt you stop still sends what was on its way until the agent answers it: see start_own_turn
+  -- shortcut: a turn the agent started has no answer to wait for, so stopping one isn't covered;
+  -- needs an end marker from the agent
+  local PromptBuilder = require("codecompanion.acp.prompt_builder")
+  local cancel = PromptBuilder.cancel
+  function PromptBuilder:cancel()
+    self.connection._stopped_prompt = self._request_id or self.connection._stopped_prompt
+    return cancel(self)
+  end
+  local store_rpc_response = Connection.store_rpc_response
+  function Connection:store_rpc_response(response)
+    if response.id == self._stopped_prompt then
+      self._stopped_prompt = nil
+    end
+    return store_rpc_response(self, response)
+  end
   -- keep the queued-prompt bar in step with the queue
   local Chat = require("codecompanion.interactions.chat")
   for _, name in ipairs({ "btw", "_inject_btw" }) do
@@ -1622,8 +1660,34 @@ local function patch_connection()
   local establish_session = Connection._establish_session
   function Connection:_establish_session()
     local cwd = vim.fn.getcwd()
+    -- the agent died in a used chat and was started again for the prompt just sent (hence > 1): go on
+    -- in the same session, not in an empty one under the old history
+    local lost = not self.session_id
+      and self.chat
+      and (self._loaded_session or #user_prompts(self.chat) > 1)
+      and self._session
+    if lost then
+      -- the history it replays is already in the chat: drop it (without a callback, subagents would show)
+      self.session_id, self._load_cwd, self._loading_session = lost, self._cwd, true
+      self._on_session_update = function() end
+    end
     local ok = establish_session(self)
+    if lost then
+      self._load_cwd, self._loading_session, self._on_session_update = nil, nil, nil
+      if not ok then
+        self.session_id = nil -- not loaded: the next prompt tries again
+      elseif self.session_id == lost then
+        cwd = self._cwd
+      else
+        vim.notify(
+          self.adapter.formatted_name
+            .. " couldn't load this chat's session again: it goes on in a new one, without the earlier messages",
+          vim.log.levels.WARN
+        )
+      end
+    end
     if ok then
+      self._stopped_prompt = nil -- a restarted agent answers no earlier prompt
       self._cwd = cwd
       self._session = self.session_id -- kept when the agent dies (tmux kill), so the chat is still saved
     end
@@ -1704,21 +1768,14 @@ local function save_chats()
   local chats = {}
   for _, chat in ipairs(open_chats()) do
     local conn = chat.acp_connection
-    -- a killed terminal ends the agents (session_id gone) and unloads the prompt buffers first
-    local session = conn and (conn.session_id or conn._session)
-    local input = chat.ui.input.bufnr
-    local draft = vim.api.nvim_buf_is_loaded(input) and chat.ui.input:get_prompt() or chat._draft or ""
-    local pending_draw = chat._loaded or chat._drawing
-    if draft == "" and pending_draw then -- loaded but not drawn yet: its draft goes in when it is
-      draft = pending_draw.draft or ""
-    end
+    local session = conn and (conn.session_id or conn._session) -- a killed terminal ends the agents first
     table.insert(chats, {
       agent = chat.adapter.name,
       session = session,
       used = session and is_used(chat) and true or false,
       title = chat.title,
       visible = chat.ui:is_visible(),
-      draft = draft,
+      draft = unsent(chat),
       restoring = chat._restoring,
       entry = chat._restore_entry,
       limit_at = chat._limit_wait and chat._limit_wait.at,

@@ -5,7 +5,8 @@
 # lua/codecompanion_agents/init.lua and show in the chat as a turn (working, then done, saved in
 # the chat's messages), ended by the result's usage_update (the one with a cost), or, for a turn
 # that is only a banner and gets none, once the agent goes quiet. Another
-# session's messages, another agent's, and the last update of a tool call you stopped start none.
+# session's messages, another agent's, the last update of a tool call you stopped, and text still on
+# its way when you stop a prompt (until that prompt is answered) start none.
 # A fake connection, no agent.
 # Runs with tests/init.lua.
 # usage: tests/own-turn.sh
@@ -81,6 +82,22 @@ table.insert(out, tostring(vim.wait(1000, function() return chat.current_request
 -- Esc Esc during a tool call: Claude still sends that call's final "failed" once the turn is over
 update({ sessionUpdate = "tool_call_update", toolCallId = "t1", status = "failed" })
 table.insert(out, tostring(conn._active_prompt == nil and chat.current_request == nil))
+-- Esc Esc on a prompt of yours: text already on its way starts no turn until the agent answers that
+-- prompt (another request's answer doesn't count); a turn Claude starts after that shows
+conn._state = { id_gen = require("codecompanion.utils.jsonrpc").IdGenerator.new() }
+conn._pending_callbacks, conn.pending_responses, conn.methods = {}, {}, { encode = vim.json.encode, decode = vim.json.decode }
+conn.write_message = function() return true end
+local prompt = setmetatable({ connection = conn, handlers = {}, options = {}, messages = {} }, { __index = require("codecompanion.acp.prompt_builder") })
+chat.current_request = prompt:send()
+chat:stop()
+vim.wait(200)
+chunk("too late")
+conn:handle_rpc_message(vim.json.encode({ jsonrpc = "2.0", id = prompt._request_id + 1, result = {} }))
+chunk("too late")
+table.insert(out, tostring(conn._active_prompt == nil and chat.current_request == nil))
+conn:handle_rpc_message(vim.json.encode({ jsonrpc = "2.0", id = prompt._request_id, result = { stopReason = "cancelled" } }))
+chunk("NEXT")
+table.insert(out, tostring(chat.current_request ~= nil))
 vim.fn.writefile(out, vim.env.OUT)
 vim.cmd("qa!")
 LUA
@@ -101,6 +118,8 @@ check "true" "${got[7]:-}" "another agent's message starts no turn"
 check "true" "${got[8]:-}" 'a turn with no cost update stays open while the agent still sends'
 check "true" "${got[9]:-}" 'then ends once the agent goes quiet'
 check "true" "${got[10]:-}" 'the last update of a stopped tool call starts no turn'
+check "true" "${got[11]:-}" 'text still on its way when you stop a prompt starts no turn'
+check "true" "${got[12]:-}" 'once that prompt is answered, a turn the agent starts shows again'
 
 [ "$fails" = 0 ] && echo "ok: codecompanion own turn"
 exit "$fails"

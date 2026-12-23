@@ -6,9 +6,10 @@
 # checked against the clock a minute at a time (timers pause while the laptop sleeps); writing in the
 # chat first cancels it; agy's quota error, which gives no time, is retried in 30 min; any other error
 # schedules nothing; a chat busy with a turn the agent started itself waits on, then gets it; a new
-# chat replacing a waiting one says its "continue" is cancelled.
+# chat replacing a waiting one says its "continue" is cancelled; a saved chat whose reset passed while
+# Neovim was closed gets its "continue" once restored.
 # Reading the reset time itself (dates, Codex, DST) is in tests/ai-modules.sh.
-# Runs with tests/init.lua; needs `opencode` installed.
+# Runs with tests/init.lua; needs `opencode` and `python3` installed.
 # usage: tests/limit.sh
 
 set -u
@@ -86,6 +87,36 @@ vim.fn.writefile(out, vim.env.OUT)
 vim.cmd("qa!")
 LUA
 
+# a restored chat that was waiting when Neovim quit: "continue" goes out in its session. A fake agent:
+# OpenCode sometimes fails to start when two do at once on a new database (the chat's and the picker's)
+cat >"$work/restored.lua" <<'LUA'
+vim.notify = function() end
+local sent
+require("codecompanion.config").adapters.acp.opencode = function()
+  return require("codecompanion.adapters").extend("opencode", { commands = { default = { "python3", vim.env.AGENT } } })
+end
+local C = require("codecompanion.acp")
+local load_session = C.load_session
+C.load_session = function(...)
+  local defer = vim.defer_fn
+  vim.defer_fn = function(fn, ms) return defer(fn, ms == 60000 and 100 or ms) end -- the first check comes a minute later
+  return load_session(...)
+end
+require("codecompanion.interactions.chat").submit = function(self)
+  sent = self.acp_connection.session_id .. " " .. self.ui.input:get_prompt()
+end
+vim.cmd("CodeCompanionRestore")
+vim.wait(20000, function() return sent ~= nil end)
+vim.fn.writefile({ sent or "nothing sent" }, vim.env.OUT)
+vim.cmd("qa!")
+LUA
+mkdir -p "$work/restored" "$work/store" "$work/state/nvim/codecompanion-chats"
+touch "$work/store/ses_waiting"
+echo '[{"agent":"opencode","sessionId":"ses_waiting","title":"Waiting","visible":true,"limit_at":1000}]' \
+  >"$work/state/nvim/codecompanion-chats/$(printf %s "$work/restored" | tr / %).json"
+(cd "$work/restored" && AGENT="$repo/tests/agent.py" AGENT_LOG="$work/agent.log" AGENT_STORE="$work/store" \
+  XDG_STATE_HOME="$work/state" OUT="$work/out2" timeout 60 env -u TMUX nvim --headless -u "$repo/tests/init.lua" -c "luafile $work/restored.lua" >/dev/null 2>&1)
+
 cd "$work/project" || exit 1
 XDG_STATE_HOME="$work/state" OUT="$work/out" timeout 60 env -u TMUX nvim --headless -u "$repo/tests/init.lua" -c "luafile $work/t.lua" >/dev/null 2>&1
 mapfile -t got <"$work/out" 2>/dev/null
@@ -101,6 +132,7 @@ case ${got[7]:-} in
 "Closed OpenCode · "*'its "continue" after the usage limit is cancelled'*) check yes yes 'a waiting chat replaced by a new one: the toast says "continue" is cancelled' ;;
 *) check 'its "continue" … is cancelled' "${got[7]:-}" 'a waiting chat replaced by a new one: the toast says "continue" is cancelled' ;;
 esac
+check "ses_waiting continue" "$(cat "$work/out2" 2>/dev/null)" 'a restored chat whose limit has reset gets "continue"'
 
 [ "$fails" = 0 ] && echo "ok: codecompanion limit"
 exit "$fails"
