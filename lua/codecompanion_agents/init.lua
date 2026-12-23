@@ -693,20 +693,31 @@ local function prompt_nav(chat, dir)
   vim.api.nvim_win_set_cursor(0, { vim.api.nvim_buf_line_count(input.bufnr), 0 })
 end
 
--- A prompt sent while the agent is busy is queued (chat._btw) until the turn ends; show it in the
--- prompt window's bar so it isn't forgotten.
+-- Prompts sent while the agent is busy are queued until the turn ends (CodeCompanion joins them in
+-- chat._btw; chat._queued lists them one by one); show them all in the prompt window's bar, each
+-- cut to its share of the width, so none is forgotten.
 local function show_queue(chat)
   local input = chat.ui and chat.ui.input
   if not (input and input:is_visible()) then
     return
   end
-  local queued = chat._btw
-  vim.wo[input.winnr].winbar = queued
-      and ("%%#DiagnosticWarn#⏳ Queued, sent when %s finishes:%%* %s"):format(
-        chat.adapter.formatted_name,
-        vim.trim(queued:match("[^\n]*")):gsub("%%", "%%%%")
-      )
-    or ""
+  local queued = chat._btw and chat._queued or {}
+  if #queued == 0 then
+    vim.wo[input.winnr].winbar = ""
+    return
+  end
+  local label = #queued == 1 and ("⏳ Queued, sent when %s finishes:"):format(chat.adapter.formatted_name)
+    or ("⏳ %d queued:"):format(#queued)
+  local share = math.floor((vim.api.nvim_win_get_width(input.winnr) - vim.fn.strdisplaywidth(label)) / #queued)
+  local bar = "%#DiagnosticWarn#" .. label:gsub("%%", "%%%%") .. "%*"
+  for i, text in ipairs(queued) do
+    local item = (#queued > 1 and i .. ". " or "") .. vim.trim(text):match("[^\n]*")
+    if vim.fn.strdisplaywidth(item) > share - 1 then
+      item = vim.fn.strcharpart(item, 0, math.max(share - 2, 4)) .. "…"
+    end
+    bar = bar .. " " .. item:gsub("%%", "%%%%")
+  end
+  vim.wo[input.winnr].winbar = bar
 end
 
 -- A chat to load a session into: an unused connected chat for that agent, else a new hidden chat
@@ -1353,76 +1364,22 @@ local function esc_interrupt(chat)
   vim.notify("Press Esc again to stop " .. chat.adapter.formatted_name, vim.log.levels.INFO)
 end
 
--- A `[@dir/](dir/)` link from `@` completion (chat_files.lua) attaches every file under that
--- folder, as a file link attaches the file (CodeCompanion itself only does files). fd skips what
--- .gitignore skips; binary files are left out. CodeCompanion checks the message size before it
--- attaches, so a folder over the cap (in size or in files) is refused instead and the link stays as its path.
-local FOLDER_MAX_BYTES = 400 * 1024 -- ~100k tokens
--- fd stops after this many: Neovim waits for the listing, which takes seconds for a huge folder
-local FOLDER_MAX_FILES = 2000
-local function attach_folders(chat, message)
-  local file_cmd = require("codecompanion.interactions.shared.slash_commands.file")
-  local function attach(dir)
-    local res = vim
-      .system({
-        "fd",
-        "--type",
-        "f",
-        "--hidden",
-        "--exclude",
-        ".git",
-        "--exclude",
-        ".cache", -- as @ completion (chat_files.lua) leaves it out
-        "--max-results",
-        tostring(FOLDER_MAX_FILES + 1),
-        "--", -- a folder named -notes/ is a path, not an option
-        ".",
-        dir,
-      }, { text = true })
-      :wait()
-    if res.code ~= 0 then
-      return vim.notify("Couldn't list " .. dir, vim.log.levels.WARN)
-    end
-    local listed = vim.split(res.stdout, "\n", { trimempty = true })
-    if #listed > FOLDER_MAX_FILES then
-      return vim.notify(
-        ("%s not attached: over %d files. Link smaller folders or single files"):format(dir, FOLDER_MAX_FILES),
-        vim.log.levels.WARN
-      )
-    end
-    local paths, total = {}, 0
-    for _, path in ipairs(listed) do
-      local f = io.open(path, "rb")
-      local head = f and f:read(8000) or ""
-      if f then
-        f:close()
-      end
-      if not head:find("\0", 1, true) then -- a NUL byte: binary, as git decides
-        total = total + (vim.uv.fs_stat(path) or { size = 0 }).size
-        table.insert(paths, path)
-      end
-      -- stop reading at the cap: this runs on the main loop, and a huge folder would freeze Neovim
-      if total > FOLDER_MAX_BYTES then
-        return vim.notify(
-          ("%s not attached: over %d KB. Link smaller folders or single files"):format(dir, FOLDER_MAX_BYTES / 1024),
-          vim.log.levels.WARN
-        )
-      end
-    end
-    local cmd =
-      file_cmd.new({ Chat = chat, config = require("codecompanion.config").interactions.chat.slash_commands.file })
-    local added = 0
-    for _, path in ipairs(paths) do
-      added = added + (cmd:output({ path = vim.fs.abspath(path) }, { silent = true }) and 1 or 0)
-    end
-    vim.notify(("Added %d files from %s to the chat"):format(added, dir))
-    return dir
+-- A `[@path](path)` link from `@` completion (chat_files.lua) reaches the agent as its path: agents
+-- read files and folders themselves. CodeCompanion never sends them a linked file's text, only a
+-- "Sharing the following file as context" line for each, which filled the prompt.
+-- Images are still attached.
+local linking = false
+local function links_to_paths(attach_links, opts)
+  linking = true
+  local ok, err = pcall(attach_links, opts)
+  linking = false
+  if not ok then
+    error(err, 0)
   end
-  -- the link as completion inserts it, `[@dir/](dir/)`; a path with spaces or ( ) comes wrapped in <>.
-  -- %1 requires the same path in both halves, so a `]` or `(` inside the name can't end the match early
-  message.content = message.content:gsub("%[@(.-/)%]%(<?%1>?%)", function(dir)
-    -- a refusal returns what vim.notify does (a toast id with Snacks), not the folder
-    return vim.fn.isdirectory(dir) == 1 and attach(dir) == dir and dir or nil
+  -- CodeCompanion leaves folder links alone; a path with spaces or ( ) comes wrapped in <>. %1 requires
+  -- the same path in both halves, so a `]` or `(` inside the name can't end the match early
+  opts.message.content = opts.message.content:gsub("%[@(.-/)%]%(<?%1>?%)", function(dir)
+    return vim.fn.isdirectory(dir) == 1 and dir or nil
   end)
 end
 
@@ -1646,19 +1603,30 @@ local function patch_connection()
   end
   -- keep the queued-prompt bar in step with the queue
   local Chat = require("codecompanion.interactions.chat")
-  for _, name in ipairs({ "btw", "_inject_btw" }) do
-    local original = Chat[name]
-    Chat[name] = function(self, ...)
-      local result = original(self, ...)
-      show_queue(self)
-      return result
+  local btw, inject_btw = Chat.btw, Chat._inject_btw
+  function Chat:btw(content)
+    if not self._btw then
+      self._queued = {}
     end
+    btw(self, content)
+    if content and content ~= "" then
+      table.insert(self._queued, content)
+    end
+    show_queue(self)
+  end
+  function Chat:_inject_btw()
+    inject_btw(self)
+    show_queue(self)
   end
   local ContextPaths = require("codecompanion.interactions.chat.helpers.context_paths")
   local attach_links = ContextPaths.attach
   function ContextPaths.attach(opts)
-    attach_links(opts)
-    attach_folders(opts.chat, opts.message)
+    links_to_paths(attach_links, opts)
+  end
+  local File = require("codecompanion.interactions.shared.slash_commands.file")
+  local output_text = File.output_text
+  function File:output_text(...)
+    return linking or output_text(self, ...) -- a link's file: say it is attached, so the link becomes its path
   end
   local submit = Chat.submit
   function Chat:submit(...)

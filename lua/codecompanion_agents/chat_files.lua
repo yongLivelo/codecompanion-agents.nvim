@@ -1,6 +1,5 @@
 -- blink.cmp source for the CodeCompanion prompt: `@` completes files and folders under the cwd and
--- inserts `[@path](path)`. On send, a file link attaches the file and a folder link every file under
--- it (attach_folders in init.lua).
+-- inserts `[@path](path)`. On send, a link becomes its path (links_to_paths in init.lua).
 -- Searched like Claude Code's `@`: everything typed after `@` (slashes and dots too) is fuzzy-matched
 -- against whole paths by fzf, best first. blink itself filters only on the word after the last `/`
 -- or `.`, so it gets fzf's ranked list and keeps that order.

@@ -3,7 +3,7 @@
 # CodeCompanion prompt navigation (lua/codecompanion_agents/init.lua) in headless
 # Neovim: in the prompt input <C-p>/<C-n> recall earlier prompts (newest first, stop at the
 # oldest, past the newest back to empty, never over your own draft); in the chat history they
-# jump between answers. Runs with tests/init.lua.
+# jump between answers. Every prompt queued during a turn shows in the prompt's bar. Runs with tests/init.lua.
 # usage: tests/prompts.sh
 
 set -u
@@ -14,6 +14,7 @@ mkdir -p "$work/project" "$work/state"
 
 cat >"$work/t.lua" <<'LUA'
 vim.notify = function() end
+vim.o.columns = 200 -- room for the queue bar
 local out = {}
 vim.cmd("CodeCompanionChat adapter=opencode")
 local chat = require("codecompanion").last_chat()
@@ -65,6 +66,20 @@ key("<C-p>")
 local recalled = text()
 key("<C-n>")
 table.insert(out, recalled .. ";" .. text())
+-- prompts queued during a turn all show in the prompt's bar, each cut to its share of it
+local function bar() return vim.wo[input.winnr].winbar:gsub("%%#DiagnosticWarn#", ""):gsub("%%%*", "") .. "" end
+chat:btw("fix 100% of it\nmore")
+table.insert(out, bar())
+chat:btw(("long "):rep(200))
+chat:btw("third")
+local all = bar()
+local fits = vim.fn.strdisplaywidth((all:gsub("%%%%", "%%"))) <= vim.api.nvim_win_get_width(input.winnr)
+table.insert(out, (all:gsub("long .*…", "long…")) .. ";" .. tostring(fits) .. ";" .. #chat._queued)
+chat:_inject_btw()
+chat:btw("next turn")
+table.insert(out, bar() .. ";" .. #chat._queued)
+chat:_inject_btw()
+table.insert(out, "[" .. bar() .. "]")
 -- the chat closed while its prompt picker is open: picking a prompt then gives no error
 require("codecompanion_agents").find_prompt()
 local p
@@ -94,7 +109,11 @@ check "my draft" "${got[5]:-}" 'a typed draft is never replaced'
 check "answer,answer,answer" "${got[6]:-}" 'in the history <C-p>/<C-n> land on answer headers, not ## headings inside answers'
 check "second question;" "${got[7]:-}" 'a prompt that was only --- is skipped, no error'
 check "> Context:|> - <file>README.md</file>||second question;> Context:|> - <file>README.md</file>||" "${got[8]:-}" '<C-p>/<C-n> work under a context block and keep it'
-check "true;" "${got[9]:-}" 'picking a prompt after its chat closed gives no error'
+check "⏳ Queued, sent when OpenCode finishes: fix 100%% of it" "${got[9]:-}" 'one queued prompt shows in the bar'
+check "⏳ 3 queued: 1. fix 100%% of it 2. long… 3. third;true;3" "${got[10]:-}" 'every queued prompt shows, cut to fit'
+check "⏳ Queued, sent when OpenCode finishes: next turn;1" "${got[11]:-}" 'sent prompts leave the list'
+check "[]" "${got[12]:-}" 'an empty queue clears the bar'
+check "true;" "${got[13]:-}" 'picking a prompt after its chat closed gives no error'
 
 [ "$fails" = 0 ] && echo "ok: codecompanion prompts"
 exit "$fails"
