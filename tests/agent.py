@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 # A small ACP agent for tests/recover.sh and tests/limit.sh. It logs "<method> <sessionId> <cwd>" per request to $AGENT_LOG,
 # keeps its sessions in $AGENT_STORE (so they survive it being killed), and answers each prompt with
-# "ok", except "wait" (never answered). $LOAD_FAILS: session/load answers an internal error.
-import json, os, sys, uuid
+# "ok", except "wait" (never answered). $LOAD_FAILS: session/load answers an internal error. $SLOW: the method it
+# takes a second to answer.
+import json, os, sys, time, uuid
 
 store = os.environ["AGENT_STORE"]
 
@@ -19,6 +20,8 @@ for line in sys.stdin:
         log.write(f"{method} {sid} {params.get('cwd')}\n")
     if "id" not in msg or not method:
         continue
+    if method == os.environ.get("SLOW"):
+        time.sleep(1)
     result = {}
     if method == "initialize":
         caps = {"loadSession": True, "sessionCapabilities": {"list": {}}}

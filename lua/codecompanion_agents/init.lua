@@ -1631,6 +1631,9 @@ local function patch_connection()
     end
     start_toast(self, ("Starting %s…"):format(name), vim.log.levels.INFO, false)
     local ok = connect(self)
+    if self._closing then
+      return nil -- its chat is gone: no session, no toast
+    end
     if not self._login_needed then
       start_toast(
         self,
@@ -1640,6 +1643,33 @@ local function patch_connection()
       )
     end
     return ok
+  end
+  -- Closing a chat whose agent is still starting: killing it mid-request logs a false "Failed to
+  -- create session", so end it once that step is over (or after 30 s, if it hangs). Not on exit.
+  local disconnect = Connection.disconnect
+  function Connection:disconnect()
+    local _, step = next(self._in_flight)
+    if not step or vim.v.exiting ~= vim.NIL then
+      return disconnect(self)
+    end
+    if self._closing then
+      return
+    end
+    self._closing = true
+    if self.chat and self._in_flight.connect then -- replaces "Starting…", which stays until replaced
+      start_toast(self, self.adapter.formatted_name .. " closed", vim.log.levels.INFO, 1500)
+    end
+    local ended = false
+    local function finish()
+      if not ended then
+        ended = true
+        require("codecompanion.utils.async").sync(function()
+          pcall(disconnect, self) -- throws when the agent never started
+        end)()
+      end
+    end
+    table.insert(step.callbacks, finish)
+    vim.defer_fn(finish, 30000)
   end
   local handle_rpc_message = Connection.handle_rpc_message
   function Connection:handle_rpc_message(line)
@@ -1860,7 +1890,7 @@ local function patch_connection()
       self._cwd = cwd
       self._session = self.session_id -- kept when the agent dies (tmux kill), so the chat is still saved
     end
-    return ok
+    return ok and not self._closing -- closed meanwhile: don't go on to set the session up
   end
 
   local load_session = Connection.load_session

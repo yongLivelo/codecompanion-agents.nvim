@@ -5,7 +5,8 @@
 # that session's folder, without drawing its history again, and a session it can't load again is said to
 # be lost; a prompt queued during a turn is saved on quit, above the draft; the draft of a saved chat
 # restored hidden keeps that chat from being replaced; a session picked in <leader>as that can't be
-# loaded, or whose agent doesn't start, says so.
+# loaded, or whose agent doesn't start, says so; a chat replaced while its agent starts reports no error,
+# and that agent is still ended.
 # Runs with tests/init.lua; needs python3, no real agent.
 # usage: tests/recover.sh
 
@@ -100,6 +101,23 @@ table.insert(out, said("Couldn't open") or "no message")
 finish()
 LUA
 
+# SLOW: the step the first chat's agent is in when a new chat replaces it
+cat >"$work/replace.lua" <<'LUA'
+vim.cmd("CodeCompanionChat adapter=opencode")
+local first = chat()
+vim.wait(5000, function() return #log(vim.env.SLOW) > 0 end)
+local conn = first.acp_connection
+new_chat()
+vim.wait(5000, function() return conn.adapter_modified == nil end)
+vim.wait(200) -- the log is written in the background
+local logged = vim.fn.glob(vim.fn.stdpath("log") .. "/**/codecompanion.log")
+local errors = logged ~= "" and table.concat(vim.fn.readfile(logged), " ") or "no error"
+table.insert(out, chat() ~= first and chat().acp_connection:is_connected() and "new chat ready" or "new chat not ready")
+table.insert(out, conn.adapter_modified == nil and "old agent ended" or "old agent left running")
+table.insert(out, said("didn't start") or errors)
+finish()
+LUA
+
 # run <name> <script> [VAR=value...]: its own folder, state, agent sessions and log; no $TMUX, so the
 # test never touches your saved chats or the real workmux window status
 run() {
@@ -123,6 +141,8 @@ wait
 run hidden hidden &
 run pick pick LOAD_FAILS=1 &
 run nostart pick NO_START=1 &
+run replace-init replace SLOW=initialize &
+run replace-session replace SLOW=session/new &
 wait
 
 mapfile -t crash <"$work/crash/out" 2>/dev/null
@@ -141,6 +161,10 @@ check "Couldn't open Title ses_saved: the agent couldn't load it, so this is a n
   "a picked session that can't be loaded says so"
 check "Couldn't open Title ses_saved: the agent isn't running" "$(cat "$work/nostart/out" 2>/dev/null)" \
   "nor does an agent that never starts stay silent"
+for step in init session; do
+  check "new chat ready,old agent ended,no error" "$(paste -sd, "$work/replace-$step/out" 2>/dev/null)" \
+    "a chat replaced while its agent starts ($step) closes quietly"
+done
 
 [ "$fails" = 0 ] && echo "ok: codecompanion recover"
 exit "$fails"
