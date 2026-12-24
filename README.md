@@ -4,6 +4,8 @@ Extras for [CodeCompanion](https://github.com/olimorris/codecompanion.nvim) (v20
 
 Needs Neovim 0.11+, CodeCompanion `^20`, [snacks.nvim](https://github.com/folke/snacks.nvim) (pickers and toasts), `fd` and `fzf` (`@` file search). Optional: [blink.cmp](https://github.com/saghen/blink.cmp) for `@` file completion, lualine, render-markdown, persistence.nvim (LazyVim's sessions), workmux, `sqlite3` (deleting agy sessions). Set up for [lazy.nvim](https://github.com/folke/lazy.nvim).
 
+Works on its own. [Agent Console](https://github.com/yongLivelo/agent-console), a separate phone app of mine, can list and drive these chats; the plugin doesn't need it. How my projects connect: [dotfiles](https://github.com/yongLivelo/dotfiles#how-my-projects-fit-together).
+
 ## Features
 
 - **Session picker** (`sessions()`): every agent's sessions for `:pwd`, the open chat first, also ones started in the agent's own TUI, times in local time. Type to filter (agent, title, date, "open"), `<CR>` opens the one under the cursor (replacing the open chat), `<Tab>` selects several for `<C-x>` (close the open chat) and `<C-d>` (delete them). agy can't delete over ACP, so its sessions are deleted the way its own delete (F4 in its `/resume`) does it: the conversation's files in `~/.gemini/antigravity-cli` and its rows in `conversation_summaries.db` (needs `sqlite3`); refused while an agy process still has that session open. Sessions load in the background, so Neovim stays usable while a long history is drawn.
