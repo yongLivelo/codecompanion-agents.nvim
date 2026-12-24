@@ -61,7 +61,7 @@ fail("You have exhausted your quota on this model.")
 table.insert(out, tostring(notes[#notes]:match("goes out at (%d+:%d+)") == os.date("%H:%M", before + 1800)) .. " " .. #timers)
 -- 4: any other error schedules nothing
 local count = #notes
-fail("Internal error: connection reset")
+fail("Internal error: something broke")
 local limit_notes = 0
 for i = count + 1, #notes do
   limit_notes = limit_notes + (tostring(notes[i]):find("usage limit") and 1 or 0)

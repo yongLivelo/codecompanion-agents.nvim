@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 # A small ACP agent for tests/recover.sh and tests/limit.sh. It logs "<method> <sessionId> <cwd>" per request to $AGENT_LOG,
 # keeps its sessions in $AGENT_STORE (so they survive it being killed), and answers each prompt with
-# "ok", except "wait" (never answered). $LOAD_FAILS: session/load answers an internal error. $SLOW: the method it
+# "ok", except "wait" (never answered), "tool" (a tool call opens, then
+# nothing) and "offline" (a connection error). $LOAD_FAILS: session/load answers an internal error. $SLOW: the method it
 # takes a second to answer.
 import json, os, sys, time, uuid
 
@@ -41,7 +42,15 @@ for line in sys.stdin:
         update = {"sessionUpdate": "subagent_update", "sessionId": "ses_sub", "title": "old subagent"}
         send(method="session/update", params={"sessionId": sid, "update": update})
     elif method == "session/prompt":
-        if params["prompt"][-1].get("text") == "wait":
+        text = params["prompt"][-1].get("text")
+        if text == "tool":
+            update = {"sessionUpdate": "tool_call", "toolCallId": "t1", "title": "make", "kind": "execute", "status": "pending"}
+            send(method="session/update", params={"sessionId": sid, "update": update})
+        if text in ("wait", "tool"):
+            continue
+        if text == "offline" or os.environ.get("OFFLINE"):
+            error = "Internal error: API Error: Can't reach the API server — check your internet or DNS (EAI_AGAIN)"
+            send(id=msg["id"], error={"code": -32603, "message": error})
             continue
         update = {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "ok"}}
         send(method="session/update", params={"sessionId": sid, "update": update})

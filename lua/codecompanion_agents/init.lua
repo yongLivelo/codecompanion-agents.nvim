@@ -1365,7 +1365,9 @@ end
 local function answer_elicitation(conn, msg)
   alert(conn.adapter.formatted_name, "Has a question", "waiting")
   local turn = conn._active_prompt
+  conn._asking = (conn._asking or 0) + 1
   local function reply(result)
+    conn._asking = conn._asking - 1
     conn:send_result(msg.id, result)
     alert(nil, nil, "working")
   end
@@ -1384,6 +1386,22 @@ local esc_pressed_at = 0
 -- reset from the error; a limit that doesn't say when (agy's) is retried every 30 min.
 local usage_limit = require("codecompanion_agents.usage_limit")
 local LIMIT_RETRY = 30 * 60
+
+-- text you typed and didn't send stays in the prompt, the cursor where it was
+local function send_continue(chat)
+  local input = chat.ui.input
+  local draft = vim.list_slice(input:get_lines(), input:_get_context_length() + 1)
+  local cursor = input:is_visible() and vim.api.nvim_win_get_cursor(input.winnr)
+  input:clear_prompt()
+  input:add_prompt("continue")
+  chat:submit()
+  if vim.trim(table.concat(draft)) ~= "" then
+    input:add_prompt(table.concat(draft, "\n"))
+    if cursor and input:is_visible() then
+      pcall(vim.api.nvim_win_set_cursor, input.winnr, cursor)
+    end
+  end
+end
 
 -- sends "continue" in `chat` at `at` (os.time) unless you send a prompt in it first. chat._limit_wait.at is
 -- saved with the chat (save_chats), so a restored chat waits on (restore_chats)
@@ -1407,19 +1425,7 @@ local function continue_at(chat, at)
       return vim.defer_fn(check, 1000)
     end
     chat._limit_wait = nil
-    -- text you typed and didn't send stays in the prompt, the cursor where it was
-    local input = chat.ui.input
-    local draft = vim.list_slice(input:get_lines(), input:_get_context_length() + 1)
-    local cursor = input:is_visible() and vim.api.nvim_win_get_cursor(input.winnr)
-    input:clear_prompt()
-    input:add_prompt("continue")
-    chat:submit()
-    if vim.trim(table.concat(draft)) ~= "" then
-      input:add_prompt(table.concat(draft, "\n"))
-      if cursor and input:is_visible() then
-        pcall(vim.api.nvim_win_set_cursor, input.winnr, cursor)
-      end
-    end
+    send_continue(chat)
   end
   vim.defer_fn(check, 60000)
 end
@@ -1440,6 +1446,80 @@ local function continue_after_limit(chat, err)
     vim.log.levels.WARN
   )
   continue_at(chat, at)
+end
+
+-- Lost connection: a turn cut off by one gets "continue" once the internet is back, unless you send a
+-- prompt in that chat first. Some turns fail with an error (Handler.handle_error calls this); others
+-- hang on the dead connection without one, for good (watch_network). A hung agent would send "continue"
+-- over that same connection, so it is ended first (`restart`): the prompt starts it again in its session.
+local network = require("codecompanion_agents.network")
+local function continue_online(chat, what, restart)
+  local tries = (chat._net_tries or 0) + 1
+  local name = chat.adapter.formatted_name
+  if tries > #network.RETRIES then
+    return vim.notify(name .. " keeps losing its connection: send a prompt to go on", vim.log.levels.ERROR)
+  end
+  local token = {}
+  chat._net_wait, chat._net_tries = token, tries
+  vim.notify(
+    ('%s %s: "continue" goes out once you are online, unless you send a prompt in this chat first'):format(name, what),
+    vim.log.levels.WARN
+  )
+  local started = vim.uv.now()
+  local function check()
+    network.online(chat.adapter.name, function(online)
+      if chat._net_wait ~= token or not chat_by_bufnr(chat.bufnr) then
+        return -- you sent a prompt in it or closed it
+      end
+      local conn = chat.acp_connection
+      local stopping = conn and conn._stopped_prompt and vim.uv.now() - started < network.STOP
+      if not online or stopping or chat._loading or chat._drawing or chat.current_request then
+        return vim.defer_fn(check, network.EVERY)
+      end
+      if restart and conn and conn.adapter_modified then -- nil once its process has ended
+        pcall(conn._state.handle.kill, conn._state.handle, "sigterm")
+        return vim.defer_fn(check, network.EVERY)
+      end
+      send_continue(chat)
+      chat._net_tries = tries -- Chat.submit forgets them: for a prompt of yours
+    end)
+  end
+  vim.defer_fn(check, network.RETRIES[tries])
+end
+
+-- While turn `id` runs: the connection was lost and came back, and the agent has been silent since, so
+-- it still waits on the dead one. Stop it and go on.
+local function watch_network(id, bufnr)
+  local seen, lost = false, nil -- lost: when the connection was last found down
+  local since -- online again, nothing heard from the agent
+  local function check()
+    local chat = chat_by_bufnr(bufnr)
+    if not busy[id] or not chat then
+      return
+    end
+    network.online(chat.adapter.name, function(online)
+      local conn = chat.acp_connection
+      if not busy[id] or not conn or not chat_by_bufnr(bufnr) then
+        return
+      end
+      local now = vim.uv.now()
+      if not online then
+        lost, since = seen and now or nil, nil -- never online: the check can't get out here
+      else
+        seen = true
+        if lost and (conn._heard or 0) > lost then
+          lost = nil -- it goes on by itself
+        elseif lost and (not since or next(conn._pending_permissions) or (conn._asking or 0) > 0) then
+          since = now -- just back, or it waits for your answer
+        elseif lost and now - since >= (next(conn._open_tools or {}) and network.SILENT_TOOL or network.SILENT) then
+          chat:stop()
+          return continue_online(chat, "got stuck when the connection was lost, so it is restarted", true)
+        end
+      end
+      vim.defer_fn(check, network.EVERY)
+    end)
+  end
+  check()
 end
 
 local function esc_interrupt(chat)
@@ -1758,6 +1838,18 @@ local function patch_connection()
       and type(msg.params) == "table"
       and msg.params.sessionId == self.session_id
       and msg.params.update
+    self._heard = vim.uv.now()
+    local any = type(msg) == "table"
+      and msg.method == "session/update"
+      and type(msg.params) == "table"
+      and msg.params.update
+    if type(any) == "table" and any.toolCallId and self._open_tools then
+      if any.status == "completed" or any.status == "failed" then
+        self._open_tools[any.toolCallId] = nil
+      elseif any.sessionUpdate == "tool_call" then
+        self._open_tools[any.toolCallId] = true
+      end
+    end
     local turn = self._own_turn
     -- any session's update counts: a subagent's come under its own session id
     if turn and type(msg) == "table" and msg.method == "session/update" then
@@ -1830,7 +1922,7 @@ local function patch_connection()
     if self._loading or self._drawing then
       return vim.notify("Wait until the chat's history is shown, then send", vim.log.levels.WARN)
     end
-    self._limit_wait = nil -- you sent a prompt: no automatic "continue"
+    self._limit_wait, self._net_wait, self._net_tries = nil, nil, nil -- you sent a prompt: no automatic "continue"
     return submit(self, ...)
   end
   -- gx empties the messages is_used() looks for, but the agent's session still holds the conversation:
@@ -1846,7 +1938,11 @@ local function patch_connection()
   local handle_error = Handler.handle_error
   function Handler:handle_error(err)
     handle_error(self, err)
-    continue_after_limit(self.chat, tostring(err))
+    if not network.is_lost(tostring(err)) then
+      continue_after_limit(self.chat, tostring(err))
+    elseif not self.chat.current_request then -- else a queued prompt went out: that one goes on
+      continue_online(self.chat, "lost its connection")
+    end
   end
   local SplitPrompt = require("codecompanion.interactions.chat.prompt.split")
   local restore_queued = SplitPrompt.restore_queued
@@ -2183,6 +2279,11 @@ local function show_progress()
       local frame, timer = 0, assert(vim.uv.new_timer())
       timers[data.id] = timer
       busy[data.id] = true
+      local chat = data.bufnr and chat_by_bufnr(data.bufnr)
+      if chat and chat.acp_connection then
+        chat.acp_connection._open_tools = {}
+        watch_network(data.id, data.bufnr)
+      end
       alert(nil, nil, "working")
       timer:start(
         0,
@@ -2226,6 +2327,10 @@ local function show_progress()
       end
       timers[data.id] = nil
       busy[data.id] = nil
+      local chat = data.status == "success" and data.bufnr and chat_by_bufnr(data.bufnr)
+      if chat then
+        chat._net_tries = nil
+      end
       timer:stop()
       timer:close()
       local failed = data.status == "error"
