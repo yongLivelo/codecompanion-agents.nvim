@@ -682,7 +682,7 @@ local function role_header(chat, line)
 end
 
 -- Your prompts in a chat (resumed history included), oldest first: { line, lines }. A prompt is
--- what sits under a "## Me" header, minus the context blockquote CodeCompanion puts first.
+-- what sits under a "## Me" header.
 local function user_prompts(chat)
   local lines = vim.api.nvim_buf_get_lines(chat.bufnr, 0, -1, false)
   local prompts, i = {}, 1
@@ -691,7 +691,7 @@ local function user_prompts(chat)
       local first, body = nil, {}
       i = i + 1
       while i <= #lines and not role_header(chat, lines[i]) do
-        if first or (lines[i] ~= "" and not lines[i]:match("^>")) then
+        if first or lines[i] ~= "" then
           first = first or i
           table.insert(body, lines[i])
         end
@@ -872,10 +872,10 @@ end
 local function draw_history(chat, updates, on_done)
   local config = require("codecompanion.config")
   local extract_text = require("codecompanion.acp.prompt_builder").extract_text
-  local steps, user, llm = {}, {}, {}
+  local steps, user, llm, message_id = {}, {}, {}, nil
   local function flush_user()
     if #user > 0 then
-      local text = table.concat(user)
+      local text = vim.trim(table.concat(user))
       table.insert(steps, function()
         -- force: a cleared chat already counts as the user's turn, so the first prompt got no
         -- "## Me" header and <C-p> (user_prompts) never found it
@@ -911,9 +911,14 @@ local function draw_history(chat, updates, on_done)
       end)
     elseif kind == "user_message_chunk" then
       flush_llm()
+      if update.messageId ~= message_id then
+        flush_user() -- the one before got no answer (you stopped it): they ran together
+      end
+      message_id = update.messageId
       local text = extract_text(update.content)
       if text and text ~= "" then
-        table.insert(user, text)
+        -- "[image]" ran into the text next to it
+        table.insert(user, update.content.type == "text" and text or ("\n\n%s\n\n"):format(text))
       end
     elseif kind == "agent_message_chunk" then
       flush_user()
@@ -943,6 +948,9 @@ local function draw_history(chat, updates, on_done)
     end
     chat.builder:flush()
     chat:ready_for_input()
+    -- left at the top when the history ends with a prompt of yours: Enter on an empty prompt then sent every
+    -- prompt in the chat again
+    chat.prompt:set_header_line()
     on_done()
   end
   slice()
@@ -1406,8 +1414,46 @@ local esc_pressed_at = 0
 local usage_limit = require("codecompanion_agents.usage_limit")
 local LIMIT_RETRY = 30 * 60
 
+-- A wait to send "continue": for a limit's reset (`at`, os.time) or, without one, for the connection. Another
+-- Neovim can wait in the same session (both restored it): whoever sends there first leaves `mark`, an empty
+-- folder only one of them can make, and the other's wait is over too.
+local marks = vim.fn.stdpath("state") .. "/codecompanion-chats/continued/"
+local function new_wait(chat, at, restored)
+  local conn = chat.acp_connection
+  local session = conn and (conn.session_id or conn._session) or ""
+  local mark = marks .. session:gsub("[^%w_-]", "%%") .. "@" .. (at or "lost")
+  if not restored then
+    vim.uv.fs_rmdir(mark) -- on again: the prompt you sent meanwhile hit the same limit
+  end
+  return { at = at, mark = mark }
+end
+
+-- ends the wait `kind` ("_limit_wait" or "_net_wait"); false when another Neovim did so first
+local function end_wait(chat, kind)
+  local wait = chat[kind]
+  chat[kind] = nil
+  if not wait then
+    return
+  end
+  pcall(vim.fn.mkdir, marks, "p")
+  for name in vim.fs.dir(marks) do -- those of waits long over
+    local stat = vim.uv.fs_stat(marks .. name)
+    if stat and os.time() - stat.mtime.sec > 90 * 86400 then
+      vim.uv.fs_rmdir(marks .. name)
+    end
+  end
+  local _, _, err = vim.uv.fs_mkdir(wait.mark, 448)
+  return err ~= "EEXIST"
+end
+
 -- text you typed and didn't send stays in the prompt, the cursor where it was
-local function send_continue(chat)
+local function send_continue(chat, kind)
+  if not end_wait(chat, kind) then
+    return vim.notify(
+      ('%s: this chat went on in another Neovim, so no "continue" goes out here'):format(chat.adapter.formatted_name),
+      vim.log.levels.WARN
+    )
+  end
   local input = chat.ui.input
   local draft = vim.list_slice(input:get_lines(), input:_get_context_length() + 1)
   local cursor = input:is_visible() and vim.api.nvim_win_get_cursor(input.winnr)
@@ -1424,8 +1470,8 @@ end
 
 -- sends "continue" in `chat` at `at` (os.time) unless you send a prompt in it first. chat._limit_wait.at is
 -- saved with the chat (save_chats), so a restored chat waits on (restore_chats)
-local function continue_at(chat, at)
-  local token = { at = at }
+local function continue_at(chat, at, restored)
+  local token = new_wait(chat, at, restored)
   chat._limit_wait = token
   local function check()
     if chat._limit_wait ~= token or not chat_by_bufnr(chat.bufnr) then
@@ -1443,8 +1489,7 @@ local function continue_at(chat, at)
     if chat._loading or chat._drawing or chat.current_request then
       return vim.defer_fn(check, 1000)
     end
-    chat._limit_wait = nil
-    send_continue(chat)
+    send_continue(chat, "_limit_wait")
   end
   vim.defer_fn(check, 60000)
 end
@@ -1478,7 +1523,7 @@ local function continue_online(chat, what, restart)
   if tries > #network.RETRIES then
     return vim.notify(name .. " keeps losing its connection: send a prompt to go on", vim.log.levels.ERROR)
   end
-  local token = {}
+  local token = new_wait(chat)
   chat._net_wait, chat._net_tries = token, tries
   vim.notify(
     ('%s %s: "continue" goes out once you are online, unless you send a prompt in this chat first'):format(name, what),
@@ -1502,7 +1547,7 @@ local function continue_online(chat, what, restart)
         pcall(conn._state.handle.kill, conn._state.handle, signal)
         return vim.defer_fn(check, network.EVERY)
       end
-      send_continue(chat)
+      send_continue(chat, "_net_wait")
       chat._net_tries = tries -- Chat.submit forgets them: for a prompt of yours
     end)
   end
@@ -1512,7 +1557,7 @@ end
 -- While turn `id` runs: the connection was lost and came back, and the agent has been silent since, so
 -- it still waits on the dead one. Stop it and go on.
 local function watch_network(id, bufnr)
-  local seen, lost = false, nil -- lost: when the connection was last found down
+  local seen, failed, lost = false, false, nil -- lost: when the connection was last found down
   local since -- online again, nothing heard from the agent
   local function check()
     local chat = chat_by_bufnr(bufnr)
@@ -1524,11 +1569,13 @@ local function watch_network(id, bufnr)
       if not busy[id] or not conn or not chat_by_bufnr(bufnr) then
         return
       end
-      local now = vim.uv.now()
-      if not online then
+      local now, wait = vim.uv.now(), network.EVERY
+      if online == false and not failed then
+        failed, wait = true, network.AGAIN -- one alone proves nothing (a lost packet, a busy Neovim)
+      elseif online == false then
         lost, since = seen and now or nil, nil -- never online: the check can't get out here
-      else
-        seen = true
+      elseif online then
+        seen, failed = true, false
         if lost and (conn._heard or 0) > lost then
           lost = nil -- it goes on by itself
         elseif lost and (not since or next(conn._pending_permissions) or (conn._asking or 0) > 0) then
@@ -1538,7 +1585,7 @@ local function watch_network(id, bufnr)
           return continue_online(chat, "got stuck when the connection was lost, so it is restarted", true)
         end
       end
-      vim.defer_fn(check, network.EVERY)
+      vim.defer_fn(check, wait)
     end)
   end
   check()
@@ -1564,11 +1611,11 @@ end
 -- read files and folders themselves. CodeCompanion never sends them a linked file's text, only a
 -- "Sharing the following file as context" line for each, which filled the prompt.
 -- Images are still attached.
-local linking = false
+local linking = nil -- the text its links are looked for in (patch_connection)
 local function links_to_paths(attach_links, opts)
-  linking = true
+  linking = opts.message.content
   local ok, err = pcall(attach_links, opts)
-  linking = false
+  linking = nil
   if not ok then
     error(err, 0)
   end
@@ -1902,6 +1949,10 @@ local function patch_connection()
   local cancel = PromptBuilder.cancel
   function PromptBuilder:cancel()
     self.connection._stopped_prompt = self._request_id or self.connection._stopped_prompt
+    if self._request_id and self.connection.chat then
+      -- the agent has it in its session: CodeCompanion would send it again, in front of your next one
+      self.connection.chat:label_sent_items()
+    end
     return cancel(self)
   end
   local store_rpc_response = Connection.store_rpc_response
@@ -1925,9 +1976,17 @@ local function patch_connection()
     show_queue(self)
   end
   function Chat:_inject_btw()
+    if self._btw then
+      self.builder.state.last_role = nil -- always a "## Me" of its own: it ran on from a prompt that got no answer
+    end
     inject_btw(self)
     show_queue(self)
   end
+  -- CodeCompanion turns every `\name` of an agent's command into `/name`, in code and paths too: it looks for a
+  -- `\` whatever the trigger is. Told the one in use ("/", see codecompanion_opts), it changes nothing.
+  local cc = require("codecompanion.config")
+  local acp_commands = vim.tbl_get(cc.interactions.chat.slash_commands, "opts", "acp") or {}
+  acp_commands.trigger = cc.opts.triggers.acp_slash_commands
   local ContextPaths = require("codecompanion.interactions.chat.helpers.context_paths")
   local attach_links = ContextPaths.attach
   function ContextPaths.attach(opts)
@@ -1936,16 +1995,27 @@ local function patch_connection()
   local File = require("codecompanion.interactions.shared.slash_commands.file")
   local output_text = File.output_text
   function File:output_text(...)
-    return linking or output_text(self, ...) -- a link's file: say it is attached, so the link becomes its path
+    return linking ~= nil or output_text(self, ...) -- a link's file: say it is attached, so the link becomes its path
   end
+  local parser = require("codecompanion.interactions.chat.parser")
   local submit = Chat.submit
-  function Chat:submit(...)
+  function Chat:submit(opts)
     -- the history still loads or draws: the prompt would land inside it; it stays in the input
     if self._loading or self._drawing then
       return vim.notify("Wait until the chat's history is shown, then send", vim.log.levels.WARN)
     end
-    self._limit_wait, self._net_wait, self._net_tries = nil, nil, nil -- you sent a prompt: no automatic "continue"
-    return submit(self, ...)
+    -- Enter on an empty prompt sent the agent an empty one. A file or image you shared goes out without any text, and a
+    -- workflow writes its prompt in the chat
+    local shared = vim.iter(self.messages):any(function(m)
+      return m.role == "user" and m.content ~= "" and m._meta and not m._meta.sent
+    end)
+    if not opts and not shared and self.ui.input:get_prompt() == "" and not parser.messages(self, self.header_line) then
+      return vim.notify("Nothing to send: the prompt is empty", vim.log.levels.WARN)
+    end
+    end_wait(self, "_limit_wait") -- you sent a prompt: no automatic "continue"
+    end_wait(self, "_net_wait")
+    self._net_tries = nil
+    return submit(self, opts)
   end
   -- gx empties the messages is_used() looks for, but the agent's session still holds the conversation:
   -- mark it as a real one, so it is never deleted as an unused chat's empty session
@@ -1971,6 +2041,43 @@ local function patch_connection()
   function SplitPrompt:restore_queued()
     restore_queued(self)
     show_queue(self.chat)
+  end
+  -- CodeCompanion reads your prompt back from the chat buffer, as markdown, before it sends it: a "# " or
+  -- "## " line in it looked like the next message, so the agent got only what stood above it (nothing when
+  -- it came first), a quote at its start was dropped and blank lines changed. Send it as you typed it.
+  local write_to_chat = SplitPrompt._write_to_chat_buffer
+  function SplitPrompt:_write_to_chat_buffer()
+    local prompt = self.input:get_prompt()
+    write_to_chat(self)
+    if prompt ~= "" and self.unsent then
+      self.unsent.prompt = prompt
+    end
+  end
+  local read_back = parser.messages
+  function parser.messages(chat, ...)
+    local prompt = chat.prompt.unsent and chat.prompt.unsent.prompt
+    return prompt and { content = prompt } or read_back(chat, ...)
+  end
+  -- its links likewise: under an answer that stops in a code block they read as code (an image wasn't
+  -- attached), and one on the answer's last line counted as yours (a web page was fetched)
+  local context_paths = parser.context_paths
+  function parser.context_paths(chat, opts)
+    if not linking then
+      return context_paths(chat, opts)
+    end
+    local buf = vim.api.nvim_create_buf(false, true)
+    vim.api.nvim_buf_set_lines(buf, 0, -1, false, vim.split(linking, "\n", { plain = true }))
+    local prompt = { bufnr = buf, parsers = { markdown = vim.treesitter.get_parser(buf, "markdown") } }
+    local links = context_paths(prompt, { start_range = 1 })
+    vim.api.nvim_buf_delete(buf, { force = true })
+    return links
+  end
+  -- with a file or image attached, it also took a quote of yours for the list of those, and blanked it; that
+  -- list is above the input, never in the prompt
+  local Context = require("codecompanion.interactions.chat.context")
+  local remove_context = Context.remove
+  function Context:remove(message)
+    return self.Chat.prompt.unsent and message or remove_context(self, message)
   end
 
   -- the folder the agent works in: the cwd when its session was created or loaded (lualine)
@@ -2236,7 +2343,7 @@ local function restore_chats(open_default)
             if not ok then
               set_draft(chat, entry.draft) -- the unsent prompt survives even if its session is gone
             elseif entry.limit_at then -- quit while waiting for a usage-limit reset: wait on
-              continue_at(chat, entry.limit_at)
+              continue_at(chat, entry.limit_at, true)
             end
             progress()
           end

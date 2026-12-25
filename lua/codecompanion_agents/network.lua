@@ -2,6 +2,7 @@
 -- a lost connection cut off. Times in ms (fields, so tests/network.sh can shorten them).
 local M = {
   EVERY = 3000, -- between checks while a turn runs
+  AGAIN = 500, -- before the second check when one failed: soon, so that it still sees a quick Wi-Fi switch
   -- silence after the connection is back before the agent counts as stuck: Claude first retries by itself
   SILENT = 60 * 1000,
   -- the same with a tool call open, which may be a long command: Claude lets one run for 10 min at most
@@ -19,14 +20,14 @@ local HOSTS = {
   codex = "chatgpt.com",
 }
 
--- cb(true) when a connection to the agent's server opens within 3 s.
+-- cb(true) when a connection to the agent's server opens within 3 s, cb(nil) when it can't tell yet.
 -- shortcut: a network that only reaches it through a proxy always reads as offline, so nothing is
 -- continued there; ask the proxy instead if someone needs it
 local looking_up = false
 function M.online(agent, cb)
   if looking_up then -- offline, a lookup can outlast the 3 s: don't fill libuv's few threads with them
     return vim.schedule(function()
-      cb(false)
+      cb(nil)
     end)
   end
   local tcp, timer = assert(vim.uv.new_tcp()), assert(vim.uv.new_timer())

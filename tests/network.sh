@@ -4,8 +4,8 @@
 # in headless Neovim with a fake agent (tests/agent.py), a faked network.online and short waits: a turn
 # left hanging by a lost connection is stopped, its agent restarted, and gets "continue" in the same
 # session once online, an unsent draft staying, also when the agent ignores SIGTERM;
-# one is left alone when the connection was never lost, never there, the agent speaks again, a tool
-# call is open or it waits for your answer; a turn failing on a connection error gets "continue" once
+# one is left alone when the connection was never lost (one failed check is no loss, two in a row are),
+# never there, the agent speaks again, a tool call is open or it waits for your answer; a turn failing on a connection error gets "continue" once
 # online, not before, not if you send a prompt first, and not forever.
 # Runs with tests/init.lua; needs python3, no real agent and no internet.
 # usage: tests/network.sh
@@ -21,7 +21,7 @@ require("codecompanion.config").adapters.acp.opencode = function()
   return require("codecompanion.adapters").extend("opencode", { commands = { default = { "python3", vim.env.AGENT } } })
 end
 local net = require("codecompanion_agents.network")
-net.EVERY, net.SILENT, net.SILENT_TOOL, net.STOP, net.RETRIES = 20, 300, 1500, 100, { 20, 20, 20 }
+net.EVERY, net.AGAIN, net.SILENT, net.SILENT_TOOL, net.STOP, net.RETRIES = 20, 10, 300, 1500, 100, { 20, 20, 20 }
 local online = vim.env.CASE ~= "blocked"
 net.online = function(_, cb) vim.schedule(function() cb(online) end) end
 vim.cmd("CodeCompanionChat adapter=opencode")
@@ -48,6 +48,22 @@ if case == "hang" then
 elseif case == "stubborn" then send("wait"); drop(); out = result(3000)
 elseif case == "steady" then send("wait"); out = result(900)
 elseif case == "blocked" then send("wait"); vim.wait(200); online = true; out = result(900)
+elseif case == "blip" then -- one check fails and the next two don't know (its lookup hangs); later one fails again
+  send("wait"); vim.wait(200)
+  local answers = { false, nil, nil, true, false }
+  local asked = 0
+  net.online = function(_, cb) asked = asked + 1; local n = asked; vim.schedule(function() cb(n > 5 or answers[n]) end) end
+  out = result(900)
+elseif case == "switch" then -- a new Wi-Fi: no connection for a moment, shorter than the time between two checks
+  net.EVERY = 300
+  send("wait"); vim.wait(100)
+  local gone
+  net.online = function(_, cb)
+    gone = gone or vim.uv.now()
+    local back = vim.uv.now() - gone > 100
+    vim.schedule(function() cb(back) end)
+  end
+  out = result(4000)
 elseif case == "speaks" then
   send("wait"); drop(); vim.wait(100)
   conn:handle_incoming_request_or_notification({ method = "session/update", params = { sessionId = conn.session_id, update = { sessionUpdate = "agent_message_chunk", content = { type = "text", text = "hi" } } } })
@@ -81,7 +97,8 @@ run() { # <case> [VAR=value...]
 for c in hang steady blocked speaks; do run $c & done
 wait
 for c in tool asks error yours; do run $c & done
-run forever OFFLINE=1 &
+for c in blip switch; do run $c & done
+run forever OFFLINE=/ &
 run stubborn IGNORE_TERM=1 &
 wait
 
@@ -90,6 +107,8 @@ got() { cat "$work/$1/out" 2>/dev/null || tail -n 3 "$work/$1/err"; }
 check "2 prompts, continue, idle, my draft, restarted in its session" "$(got hang)" 'a turn hung by a lost connection is restarted and continued, the draft stays'
 check "2 prompts, continue, idle" "$(got stubborn)" 'so is one whose agent ignores being asked to end'
 check "1 prompts, none, working" "$(got steady)" 'a silent turn whose connection was never lost is left alone'
+check "1 prompts, none, working" "$(got blip)" 'nor is one failed check, also when its lookup hangs for a while'
+check "2 prompts, continue, idle" "$(got switch)" 'but two in a row are, the second soon after the first, so a quick Wi-Fi switch counts'
 check "1 prompts, none, working" "$(got blocked)" 'a check that never succeeded before is not a lost connection'
 check "1 prompts, none, working" "$(got speaks)" 'an agent that speaks again is left alone'
 check "1 prompts, none, working; 2 prompts, continue, idle" "$(got tool)" 'an open tool call gets the longer wait'

@@ -22,6 +22,9 @@ export OPENCODE_DB="$work/state/opencode.db" # as tests/init.lua sets it: the se
 cat >"$work/t.lua" <<'LUA'
 local notes = {}
 vim.notify = function(msg) table.insert(notes, msg) end
+-- the picker waits 5 s for an agent: on a busy computer OpenCode takes longer to start
+local defer = vim.defer_fn
+vim.defer_fn = function(fn, ms) return defer(fn, ms == 5000 and 20000 or ms) end
 local out = {}
 local function key(k) vim.api.nvim_feedkeys(vim.keycode(k), "mx", false) end
 local function open() return require("codecompanion.interactions.chat").buf_get_chat() end
@@ -126,6 +129,8 @@ LUA
 # an agent that sends null for a session's title and time (codex-acp), and an agents entry that
 # names no CodeCompanion adapter
 cat >"$work/nulls.lua" <<'LUA'
+local defer = vim.defer_fn
+vim.defer_fn = function(fn, ms) return defer(fn, ms == 5000 and 20000 or ms) end -- as above
 local C = require("codecompanion.acp")
 local rpc = C.send_rpc_request
 C.send_rpc_request = function(self, o)
@@ -140,9 +145,9 @@ vim.v.errmsg = ""
 local start = vim.uv.now()
 vim.api.nvim_feedkeys(vim.keycode(" as"), "mx", false)
 local p
-vim.wait(10000, function() p = Snacks.picker.get()[1]; return p ~= nil and #p:items() > 0 end)
+vim.wait(15000, function() p = Snacks.picker.get()[1]; return p ~= nil and #p:items() > 0 end)
 local text = p and p:items()[1].text or "no picker"
-local result = { text, vim.v.errmsg, (vim.uv.now() - start) < 4000 and "fast" or "waited", p and #p:items() or 0 }
+local result = { text, vim.v.errmsg, (vim.uv.now() - start) < 15000 and "fast" or "waited", p and #p:items() or 0 }
 -- a new chat closed while <leader>as lists it: picking it opens nothing (its session went with it)
 if p then p:close() end
 vim.cmd("CodeCompanionChat adapter=opencode")
@@ -185,19 +190,22 @@ vim.fn.delete(home, "rf")
 vim.cmd("qa!")
 LUA
 cd "$work/project" || exit 1
-# raw ACP to opencode in this folder: acp <method> [params JSON...], one request each; prints replies
+# raw ACP to opencode in this folder: acp <method> [params JSON...], one request each; prints the replies. It waits
+# for each one: on a busy computer OpenCode takes many seconds to start
 acp() {
-  local method=$1 id=2
+  local method=$1 id=1 params reply
   shift
-  {
-    printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1,"clientCapabilities":{}}}'
-    sleep 3
-    for params in "$@"; do
-      printf '{"jsonrpc":"2.0","id":%d,"method":"%s","params":%s}\n' "$id" "$method" "$params"
-      id=$((id + 1))
-      sleep 2
+  coproc agent { AGENT_NOTIFY=off XDG_DATA_HOME="$work/state/data" timeout 60 opencode acp 2>/dev/null; }
+  local pid=$agent_PID
+  for params in '{"protocolVersion":1,"clientCapabilities":{}}' "$@"; do
+    printf '{"jsonrpc":"2.0","id":%d,"method":"%s","params":%s}\n' \
+      "$id" "$([ "$id" = 1 ] && echo initialize || echo "$method")" "$params" >&"${agent[1]}"
+    while IFS= read -r -t 30 -u "${agent[0]}" reply; do
+      [[ $reply == *"\"id\":$id"[,}]* ]] && printf '%s\n' "$reply" && break
     done
-  } | AGENT_NOTIFY=off timeout 20 opencode acp 2>/dev/null
+    id=$((id + 1))
+  done
+  kill "$pid"
 }
 here=$(printf '{"cwd":"%s","mcpServers":[]}' "$PWD")
 # two saved sessions (killed, not closed, so OpenCode keeps them although nothing was prompted)

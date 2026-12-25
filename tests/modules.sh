@@ -208,11 +208,18 @@ for _, err in ipairs({
   table.insert(lost, tostring(is_lost(err)))
 end
 put(table.concat(lost, " "))
+-- a check while an earlier one's lookup still hangs
+vim.uv.getaddrinfo = function() return true end
+local network, online = require("codecompanion_agents.network"), "no answer"
+network.online("opencode", function() end)
+network.online("opencode", function(ok) online = ok end)
+vim.wait(500, function() return online ~= "no answer" end)
+put(online)
 vim.fn.writefile(out, vim.env.OUT)
 LUA
 mkdir -p "$work/files/src" && touch "$work/files/src/init.lua" "$work/files/src/other.lua" "$work/files/my note.txt" "$work/files/b.txt"
 
-TZ=America/Los_Angeles LUA_DIR="$repo/lua" FILES="$work/files" OUT="$work/out" timeout 30 nvim -l "$work/t.lua" >/dev/null 2>&1
+TZ=America/Los_Angeles LUA_DIR="$repo/lua" FILES="$work/files" XDG_STATE_HOME="$work/state" OUT="$work/out" timeout 30 nvim -l "$work/t.lua" >/dev/null 2>&1
 mapfile -t got <"$work/out" 2>/dev/null
 source "$repo/tests/lib.sh"
 sorted() { python3 -c 'import json,sys; print(json.dumps(json.loads(sys.argv[1]), sort_keys=True, separators=(",", ":")))' "${1:-null}"; }
@@ -250,6 +257,7 @@ check "[@my note.txt](<my note.txt>) 2:0-2:7" "${got[30]:-}" '@ search: a path w
 check "0" "${got[31]:-}" '@ search: an @ inside a word finds nothing'
 check "567" "${got[32]:-}" 'a reset with the year ("Jan 2, 2027, 3am") is read, in the right year'
 check "true true true true false false" "${got[33]:-}" 'a lost connection is told from a limit and a server error'
+check "nil" "${got[34]:-}" 'a check while an earlier lookup still hangs does not know, instead of saying offline'
 
 [ "$fails" = 0 ] && echo "ok: ai modules"
 exit "$fails"

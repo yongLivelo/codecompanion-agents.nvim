@@ -8,7 +8,7 @@
 # schedules nothing; a chat busy with a turn the agent started itself waits on, then gets it; a new
 # chat replacing a waiting one says its "continue" is cancelled; a saved chat whose reset passed while
 # Neovim was closed gets its "continue" once restored.
-# Reading the reset time itself (dates, Codex, DST) is in tests/ai-modules.sh.
+# Reading the reset time itself (dates, Codex, DST) is in tests/modules.sh.
 # Runs with tests/init.lua; needs `opencode` and `python3` installed.
 # usage: tests/limit.sh
 

@@ -3,7 +3,7 @@
 # CodeCompanion question popups end to end: an ACP elicitation/create (Claude-style form) goes
 # through the real patched request handler in lua/codecompanion_agents/init.lua to
 # lua/codecompanion_agents/questions.lua with scripted popups, and the answers reach the agent. The popup cases (own
-# answer, cancel, every field skipped) are in tests/ai-modules.sh.
+# answer, cancel, every field skipped) are in tests/modules.sh.
 # And the permission popup: a session/request_permission is answered with what you pick; View and
 # closing the popup answer nothing and leave the g1..g4 keys working, and a pick made after one of
 # those keys is ignored.

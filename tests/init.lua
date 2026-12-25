@@ -11,9 +11,16 @@ for _, name in ipairs({ "plenary.nvim", "nvim-treesitter", "snacks.nvim", "codec
   vim.opt.rtp:prepend(lazy .. "/" .. name)
 end
 vim.opt.rtp:prepend(repo)
--- OpenCode saves its sessions in the test's own folder: they would pile up in your real store
-local store = vim.env.XDG_STATE_HOME or vim.fn.tempname()
+-- Everything is written to the test's own folder, not to your real ones: Neovim's log, shada and saved chats
+-- (from the start, so the test sets it), Snacks' search history, and OpenCode's log and sessions
+local store = vim.env.XDG_STATE_HOME or ""
+if store == "" then
+  io.stderr:write("tests/init.lua: set XDG_STATE_HOME to a folder of the test's own\n")
+  vim.o.shadafile = "NONE" -- written on exit
+  os.exit(1)
+end
 vim.fn.mkdir(store, "p")
+vim.env.XDG_DATA_HOME = store .. "/data"
 vim.env.OPENCODE_DB = store .. "/opencode.db"
 vim.g.mapleader = " "
 

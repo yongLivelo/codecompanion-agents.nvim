@@ -100,6 +100,7 @@ vim.cmd("qa!")
 LUA
 
 cd "$work/project" || exit 1
+export XDG_STATE_HOME="$work/state"
 WORK="$work" SSHPID="$sshpid" TMUX=/tmp/fake,1,0 TMUX_PANE=%9 PATH="$work/bin:$PATH" timeout 60 nvim --headless -u "$repo/tests/init.lua" -c "luafile $work/t.lua" >/dev/null 2>&1
 # status = false: the same events never reach workmux; an unknown status warns at setup
 for tool in workmux agent-notify; do mv "$work/$tool.log" "$work/$tool.main.log" 2>/dev/null; done

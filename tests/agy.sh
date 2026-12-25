@@ -46,7 +46,7 @@ table.insert(out, delete("agy", vim.env.A))
 vim.fn.writefile(out, vim.env.OUT)
 vim.cmd("qa!")
 LUA
-FAKE_HOME="$work/home" STORE="$store" A=$A OUT="$work/out" timeout 30 env -u TMUX nvim --headless -u "$repo/tests/init.lua" -c "luafile $work/t.lua" >/dev/null 2>&1
+FAKE_HOME="$work/home" STORE="$store" A=$A XDG_STATE_HOME="$work/state" OUT="$work/out" timeout 30 env -u TMUX nvim --headless -u "$repo/tests/init.lua" -c "luafile $work/t.lua" >/dev/null 2>&1
 mapfile -t got <"$work/out" 2>/dev/null
 rows() { sqlite3 "$store/conversation_summaries.db" "SELECT count(*) FROM conversation_summaries WHERE conversation_id='$1'; SELECT count(*) FROM conversation_parents WHERE conversation_id='$1'; SELECT count(*) FROM conversations_fts WHERE conversation_id='$1';" | tr '\n' ' '; }
 files() { for f in "conversations/$1.db" "conversations/$1.db-wal" "conversations/$1.db-shm" "brain/$1" "annotations/$1.pbtxt"; do present "$store/$f"; done | tr '\n' ' '; }
