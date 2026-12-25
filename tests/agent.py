@@ -3,10 +3,13 @@
 # keeps its sessions in $AGENT_STORE (so they survive it being killed), and answers each prompt with
 # "ok", except "wait" (never answered), "tool" (a tool call opens, then
 # nothing) and "offline" (a connection error). $LOAD_FAILS: session/load answers an internal error. $SLOW: the method it
-# takes a second to answer.
-import json, os, sys, time, uuid
+# takes a second to answer. $NO_DELETE_ANSWER: it offers session/delete and never answers it.
+# $IGNORE_TERM: SIGTERM doesn't end it.
+import json, os, signal, sys, time, uuid
 
 store = os.environ["AGENT_STORE"]
+if os.environ.get("IGNORE_TERM"):
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
 
 
 def send(**message):
@@ -26,6 +29,8 @@ for line in sys.stdin:
     result = {}
     if method == "initialize":
         caps = {"loadSession": True, "sessionCapabilities": {"list": {}}}
+        if os.environ.get("NO_DELETE_ANSWER"):
+            caps["sessionCapabilities"]["delete"] = {}
         result = {"protocolVersion": 1, "agentCapabilities": caps, "authMethods": []}
     elif method == "session/new":
         result = {"sessionId": f"ses_{uuid.uuid4().hex[:8]}"}
@@ -41,6 +46,8 @@ for line in sys.stdin:
             send(method="session/update", params={"sessionId": sid, "update": update})
         update = {"sessionUpdate": "subagent_update", "sessionId": "ses_sub", "title": "old subagent"}
         send(method="session/update", params={"sessionId": sid, "update": update})
+    elif method == "session/delete" and os.environ.get("NO_DELETE_ANSWER"):
+        continue
     elif method == "session/prompt":
         text = params["prompt"][-1].get("text")
         if text == "tool":

@@ -6,7 +6,8 @@ local M = {
   SILENT = 60 * 1000,
   -- the same with a tool call open, which may be a long command: Claude lets one run for 10 min at most
   SILENT_TOOL = 11 * 60 * 1000,
-  STOP = 10 * 1000, -- for a stopped agent to confirm it before it is restarted anyway
+  -- for a stopped agent to confirm it before it is restarted anyway, then to end before it is killed
+  STOP = 10 * 1000,
   RETRIES = { 2000, 10000, 30000, 60000, 120000 }, -- wait before each "continue" in a row
 }
 
@@ -65,6 +66,11 @@ end
 
 local LOST = {
   "can't reach the api",
+  "check your internet connection", -- Claude: "Request timed out. Check your ..."
+  "check the network connection", -- OpenCode: "Can't reach <host>. Check the ... (<any cause>)"
+  "no internet route",
+  "connection lost",
+  "stream idle timeout",
   "unable to connect",
   "connection error",
   "connection reset",

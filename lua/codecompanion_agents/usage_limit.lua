@@ -1,7 +1,8 @@
 -- Reads a usage-limit error from an AI agent (used by init.lua to send "continue"
 -- after the reset). Plain Lua (os.date/os.time only), so tests/modules.sh runs it without Neovim.
--- The reset is read as local time: Claude's "...limit · resets 7pm (Asia/Manila)" or "resets Dec 9,
--- 3am", Codex's "...usage limit... try again at 3:45 PM." or "try again at Dec 10th, 2026 3:45 PM.".
+-- The reset is read as local time: Claude's "...limit · resets 7pm (Asia/Manila)", "resets Dec 9,
+-- 3am" or, for next year, "resets Jan 2, 2027, 3am"; Codex's "...usage limit... try again at 3:45 PM."
+-- or "try again at Dec 10th, 2026 3:45 PM.".
 local M = {}
 
 local MONTHS =
@@ -17,9 +18,9 @@ function M.reset_in(text, now)
     return nil
   end
   local mon, day, rest = when:match("^(%a+)%s+(%d%d?)%a*,%s*(.*)$") -- a date first: "dec 10th, 2026 3:45 pm"
-  local year = rest and rest:match("^(%d%d%d%d)%s")
+  local year = rest and rest:match("^(%d%d%d%d),?%s")
   if year then
-    rest = rest:sub(6)
+    rest = rest:gsub("^%d+,?%s+", "")
   end
   local h, m, ampm = (rest or when):match("^(%d%d?):?(%d*)%s*([ap]m)$")
   if not h or (mon and not MONTHS[mon:sub(1, 3)]) then

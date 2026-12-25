@@ -235,7 +235,7 @@ chat.ui.input:add_prompt("too early")
 chat:submit()
 vim.wait(15000, function() return not chat._restoring end)
 local sent = vim.iter(chat.messages or {}):any(function(m) return m.role == "user" end)
-vim.fn.writefile({ before, chat.ui.input:get_prompt(), tostring(sent) }, vim.env.OUT)
+vim.fn.writefile({ before, (chat.ui.input:get_prompt():gsub("\n", "|")), tostring(sent) }, vim.env.OUT)
 vim.cmd("qa!")
 LUA
 # a hidden saved chat without a title (its agent never sent one) restores: no error, the toast finishes
@@ -647,9 +647,9 @@ check "Restored 0 AI chat(s)" "${closelist[1]:-}" 'and the restore toast still f
 check "" "${closeload[0]-missing}" 'closing a chat while its saved session replays gives no error'
 check "Restored 0 AI chat(s)" "${closeload[1]:-}" 'and the restore toast finishes although the load never returns'
 check "true" "${typed[0]:-}" 'a long restored history is drawn in slices'
-check "early|late" "${typed[1]:-}" 'text typed before it is drawn survives typing on while it draws'
+check "keep me||early|late" "${typed[1]:-}" 'text typed before it is drawn survives typing on while it draws, below the saved draft'
 check "false" "${typed[2]:-}" 'a prompt sent while it draws is not put inside the history'
-check "none|too early|false" "${presession[0]:-}|${presession[1]:-}|${presession[2]:-}" \
+check "none|keep me||too early|false" "${presession[0]:-}|${presession[1]:-}|${presession[2]:-}" \
   'a prompt sent before the restoring chat has a session is refused and stays in the prompt'
 check "" "${notitle[0]-missing}" 'a hidden saved chat without a title restores without an error'
 check "Restored 1 AI chat(s)" "${notitle[1]:-}" 'and the restore toast finishes'

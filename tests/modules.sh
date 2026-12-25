@@ -4,6 +4,7 @@
 # lua/codecompanion_agents/usage_limit.lua reads Claude's "resets 7pm (Asia/Manila)" / "7:30am" / "resets <date>, 3am",
 # Codex's "try again at 8:15 PM." (also with a date), nothing from another error, a reset across a
 # DST change in the right hour, one just past as due now, and tells a limit without a time (agy's) from other errors;
+# lua/codecompanion_agents/network.lua tells a lost connection from a limit and a server error;
 # lua/codecompanion_agents/questions.lua answers a form with scripted popups: fields in natural order (question_2
 # before question_10), a non-number (or a fraction for an integer) asked again, multi-select,
 # "Type my own answer" landing in the <key>_custom field (Esc there cancels), cancel, every field skipped sending an empty object (not []), and JSON nulls
@@ -190,6 +191,23 @@ for _, line in ipairs({ "see @src/init", "@my note", "@mynote", "a@b" }) do
   put(edit and ("%s %d:%d-%d:%d"):format(edit.newText, edit.range.start.line, edit.range.start.character,
     edit.range["end"].line, edit.range["end"].character) or result and #result.items or "no answer")
 end
+-- Claude adds the year to a reset in the next one: hours from Dec 9, 12:00 to Jan 2, 3:00
+put((limit.reset_in("You've hit your weekly limit · resets Jan 2, 2027, 3am (Asia/Manila)", now) or 0) / 3600)
+
+-- lost connection: errors of Claude and OpenCode that are one, and some that are not
+local is_lost = require("codecompanion_agents.network").is_lost
+local lost = {}
+for _, err in ipairs({
+  "Internal error: API Error: Connection lost while your computer was asleep",
+  "Internal error: Request timed out. Check your internet connection and proxy settings",
+  "Internal error: API Error: Stream idle timeout - partial response received",
+  "Can't reach opencode.ai. Check the network connection. (The operation timed out.)",
+  "Internal error: You've hit your 5-hour limit · resets 7pm (Asia/Manila)",
+  "Internal error: API Error: 500 Internal server error",
+}) do
+  table.insert(lost, tostring(is_lost(err)))
+end
+put(table.concat(lost, " "))
 vim.fn.writefile(out, vim.env.OUT)
 LUA
 mkdir -p "$work/files/src" && touch "$work/files/src/init.lua" "$work/files/src/other.lua" "$work/files/my note.txt" "$work/files/b.txt"
@@ -230,6 +248,8 @@ check "[@src/init.lua](src/init.lua) 2:4-2:13" "${got[28]:-}" '@ search: the bes
 check "0" "${got[29]:-}" '@ search: a space ends what is searched'
 check "[@my note.txt](<my note.txt>) 2:0-2:7" "${got[30]:-}" '@ search: a path with a space goes in <>'
 check "0" "${got[31]:-}" '@ search: an @ inside a word finds nothing'
+check "567" "${got[32]:-}" 'a reset with the year ("Jan 2, 2027, 3am") is read, in the right year'
+check "true true true true false false" "${got[33]:-}" 'a lost connection is told from a limit and a server error'
 
 [ "$fails" = 0 ] && echo "ok: ai modules"
 exit "$fails"

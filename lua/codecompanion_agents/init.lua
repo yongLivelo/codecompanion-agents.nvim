@@ -435,9 +435,10 @@ local function unsent(chat)
   local input = chat.ui.input
   -- a killed terminal unloads the prompt buffers before the chats are saved
   local draft = vim.api.nvim_buf_is_loaded(input.bufnr) and input:get_prompt() or chat._draft or ""
-  local pending_draw = chat._loaded or chat._drawing
-  if draft == "" and pending_draw then -- loaded but not drawn yet: its draft goes in when it is
-    draft = pending_draw.draft or ""
+  -- a saved chat still loading or not drawn yet: its draft goes in above what you typed once it is
+  local pending = chat._loaded or chat._drawing or (chat._loading and chat._restoring and chat._restore_entry)
+  if pending then
+    draft = vim.trim((pending.draft or "") .. "\n\n" .. draft)
   end
   return chat._btw and vim.trim(chat._btw .. "\n\n" .. draft) or draft
 end
@@ -846,11 +847,16 @@ local function chat_for(agent_name, lister)
   return chat
 end
 
--- Put an unsent prompt saved with the chat back into its (empty) input
+-- Put an unsent prompt saved with the chat back into its input, above what you typed since
 local function set_draft(chat, draft)
-  if draft and draft ~= "" and chat.ui.input:get_prompt() == "" then
-    chat.ui.input:add_prompt(draft)
-    chat._draft = draft -- a killed terminal unloads the prompt buffer; save_chats then reads this copy
+  local input = chat.ui.input
+  if draft and draft ~= "" then
+    if input:get_prompt() == "" then
+      input:add_prompt(draft)
+    else
+      input:prepend_prompt(draft)
+    end
+    chat._draft = input:get_prompt() -- a killed terminal unloads the prompt buffer; save_chats then reads this copy
   end
 end
 
@@ -945,7 +951,19 @@ end
 render_loaded = function(chat)
   local loaded = chat._loaded
   chat._loaded = nil
-  local typed = chat.ui.input:get_prompt() -- the draw clears the input; keep what was typed meanwhile
+  -- the draw clears the input; keep what was typed meanwhile, and the cursor in it
+  local input = chat.ui.input
+  local context = input:_get_context_length()
+  local typed = table.concat(vim.list_slice(input:get_lines(), context + 1), "\n")
+  local cursor = input:is_visible() and vim.api.nvim_win_get_cursor(input.winnr)
+  local function put_back()
+    if input:get_prompt() == "" then
+      set_draft(chat, typed)
+      if cursor then
+        pcall(vim.api.nvim_win_set_cursor, input.winnr, { cursor[1] - context, cursor[2] })
+      end
+    end
+  end
   chat._drawing = loaded -- save_chats still finds the draft while it draws
   draw_history(chat, loaded.updates, function()
     chat._drawing = nil
@@ -956,10 +974,11 @@ render_loaded = function(chat)
       "ACPChatRestored",
       { bufnr = chat.bufnr, id = chat.id, session_id = chat.acp_connection.session_id, title = chat.title }
     )
-    set_draft(chat, typed ~= "" and typed or loaded.draft)
+    put_back() -- a short history is drawn at once, before the call below
+    set_draft(chat, loaded.draft)
   end)
   -- a long draw goes on for seconds: put the typed text back now, so typing on doesn't lose it
-  set_draft(chat, typed)
+  put_back()
 end
 
 -- Neovim closes a dead agent's process handle at once, but CodeCompanion marks the connection down
@@ -1466,6 +1485,7 @@ local function continue_online(chat, what, restart)
     vim.log.levels.WARN
   )
   local started = vim.uv.now()
+  local asked -- when the stuck agent was first asked to end
   local function check()
     network.online(chat.adapter.name, function(online)
       if chat._net_wait ~= token or not chat_by_bufnr(chat.bufnr) then
@@ -1477,7 +1497,9 @@ local function continue_online(chat, what, restart)
         return vim.defer_fn(check, network.EVERY)
       end
       if restart and conn and conn.adapter_modified then -- nil once its process has ended
-        pcall(conn._state.handle.kill, conn._state.handle, "sigterm")
+        asked = asked or vim.uv.now()
+        local signal = vim.uv.now() - asked < network.STOP and "sigterm" or "sigkill" -- it ignores the first
+        pcall(conn._state.handle.kill, conn._state.handle, signal)
         return vim.defer_fn(check, network.EVERY)
       end
       send_continue(chat)
@@ -1997,7 +2019,8 @@ local function patch_connection()
     local ok = load_session(self, session_id, opts) and self.session_id == session_id
     self._loaded_session = self._loaded_session or ok
     if empty and empty ~= self.session_id and can_delete(self) then
-      self:send_rpc_request({ method = "session/delete", params = { sessionId = empty } })
+      -- an agent that never answers must not leave the chat "still loading"
+      self:send_rpc_request({ method = "session/delete", params = { sessionId = empty }, timeout = 10000 })
     end
     return ok
   end

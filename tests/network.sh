@@ -3,7 +3,7 @@
 # "continue" after a lost connection (continue_online, watch_network in lua/codecompanion_agents/init.lua),
 # in headless Neovim with a fake agent (tests/agent.py), a faked network.online and short waits: a turn
 # left hanging by a lost connection is stopped, its agent restarted, and gets "continue" in the same
-# session once online, an unsent draft staying;
+# session once online, an unsent draft staying, also when the agent ignores SIGTERM;
 # one is left alone when the connection was never lost, never there, the agent speaks again, a tool
 # call is open or it waits for your answer; a turn failing on a connection error gets "continue" once
 # online, not before, not if you send a prompt first, and not forever.
@@ -45,6 +45,7 @@ if case == "hang" then
   out = result(3000) .. ", " .. chat.ui.input:get_prompt()
   local loaded = vim.iter(vim.fn.readfile(vim.env.AGENT_LOG)):any(function(l) return vim.startswith(l, "session/load " .. session) end)
   out = out .. (loaded and conn.session_id == session and ", restarted in its session" or ", not restarted")
+elseif case == "stubborn" then send("wait"); drop(); out = result(3000)
 elseif case == "steady" then send("wait"); out = result(900)
 elseif case == "blocked" then send("wait"); vim.wait(200); online = true; out = result(900)
 elseif case == "speaks" then
@@ -81,11 +82,13 @@ for c in hang steady blocked speaks; do run $c & done
 wait
 for c in tool asks error yours; do run $c & done
 run forever OFFLINE=1 &
+run stubborn IGNORE_TERM=1 &
 wait
 
 source "$repo/tests/lib.sh"
 got() { cat "$work/$1/out" 2>/dev/null || tail -n 3 "$work/$1/err"; }
 check "2 prompts, continue, idle, my draft, restarted in its session" "$(got hang)" 'a turn hung by a lost connection is restarted and continued, the draft stays'
+check "2 prompts, continue, idle" "$(got stubborn)" 'so is one whose agent ignores being asked to end'
 check "1 prompts, none, working" "$(got steady)" 'a silent turn whose connection was never lost is left alone'
 check "1 prompts, none, working" "$(got blocked)" 'a check that never succeeded before is not a lost connection'
 check "1 prompts, none, working" "$(got speaks)" 'an agent that speaks again is left alone'
