@@ -113,25 +113,29 @@ end
 -- workmux's sidebar and dashboard. Silence the agents' own notify hooks in agent_env (their workmux
 -- status hooks are muted by agent_path()).
 local focused, busy, registered = true, {}, false
+local last_status -- kept while in no tmux window too: the next one gets it (follow_terminal)
 -- status nil only registers this window as an agent (done when the first chat opens)
 local function workmux(status)
-  if not (vim.env.TMUX and vim.fn.executable("workmux") == 1) then
-    return
-  end
   if status == "working" or status == "done" then
     -- by what runs, not by the event: a stop ends the turn before its open permission request
     status = next(busy) and "working" or "done"
   end
-  local cmd = status and { "workmux", "set-window-status", status }
+  last_status = status or last_status
+  if not (vim.env.TMUX and vim.fn.executable("workmux") == 1) then
+    return
+  end
   if registered then
-    return cmd and vim.system(cmd)
+    return status and vim.system({ "workmux", "set-window-status", status })
   end
   registered = true
-  vim.system({ "workmux", "register-agent" }, {}, function()
-    if cmd then
-      vim.system(cmd)
-    end
-  end)
+  -- registering wipes the window's status: send it after, the one it has by then
+  vim.system(
+    { "workmux", "register-agent" },
+    {},
+    vim.schedule_wrap(function()
+      workmux(last_status)
+    end)
+  )
 end
 
 -- config.status names one of these; another multiplexer (herdr…) is one more function here
@@ -189,6 +193,44 @@ local function on_screen()
     end
   end
   return false
+end
+
+-- $TMUX and $TMUX_PANE name the window Neovim was started in, but it can move while it runs (`:detach`, then
+-- `nvim --server … --remote-ui` elsewhere). Take them over from the terminal attached last: status, alerts and
+-- new agents go by them. A terminal outside tmux, or none attached, is no window.
+local function follow_terminal(ev)
+  local uis = vim.api.nvim_list_uis()
+  if vim.v.exiting ~= vim.NIL or (#uis == 0 and ev.event ~= "UILeave") then
+    return -- quitting, or headless
+  end
+  local environ = ""
+  if #uis == 0 then
+    focused = false -- nobody sees it
+  else
+    local info = vim.api.nvim_get_chan_info(uis[#uis].chan)
+    local pid = vim.tbl_get(info, "client", "attributes", "pid")
+    local f = pid and io.open("/proc/" .. pid .. "/environ")
+    if not f then
+      return -- it hasn't said which process it is yet (ChanInfo follows UIEnter), or isn't on this machine
+    end
+    environ = "\0" .. (f:read("*a") or "")
+    f:close()
+  end
+  local tmux = environ:match("%zTMUX=([^%z]+)")
+  local pane = tmux and environ:match("%zTMUX_PANE=([^%z]+)")
+  if tmux == vim.env.TMUX and pane == vim.env.TMUX_PANE then
+    return
+  end
+  if registered then
+    vim.system({ "workmux", "set-window-status", "clear" }) -- the window it left
+  end
+  vim.env.TMUX, vim.env.TMUX_PANE = tmux, pane
+  registered = false
+  if #open_chats() > 0 then
+    set_status()
+  else
+    last_status = nil
+  end
 end
 
 local function alert(agent, message, status)
@@ -1459,6 +1501,14 @@ local function send_continue(chat, kind)
   local cursor = input:is_visible() and vim.api.nvim_win_get_cursor(input.winnr)
   input:clear_prompt()
   input:add_prompt("continue")
+  -- its process has ended (this prompt starts a new one) or is new and has run no turn yet (a restored chat;
+  -- _open_tools is set when a turn starts): it would go on waiting for what the old one ran
+  local conn = chat.acp_connection
+  if not (conn and conn.adapter_modified and conn._open_tools) then
+    input:add_prompt(
+      "Your process was restarted: the commands, monitors and timers you had running in the background are gone."
+    )
+  end
   chat:submit()
   if vim.trim(table.concat(draft)) ~= "" then
     input:add_prompt(table.concat(draft, "\n"))
@@ -1485,7 +1535,7 @@ local function continue_at(chat, at, restored)
     if chat._loaded then
       render_loaded(chat)
     end
-    -- busy with a turn the agent started itself (Claude's limit banner runs up to 2 min): wait on
+    -- busy with a turn the agent started itself: wait on
     if chat._loading or chat._drawing or chat.current_request then
       return vim.defer_fn(check, 1000)
     end
@@ -1564,6 +1614,7 @@ local function watch_network(id, bufnr)
     if not busy[id] or not chat then
       return
     end
+    busy[id] = lost and "lost" or true -- for end_when_quiet
     network.online(chat.adapter.name, function(online)
       local conn = chat.acp_connection
       if not busy[id] or not conn or not chat_by_bufnr(bufnr) then
@@ -1634,8 +1685,8 @@ end
 -- agent's end marker when it does too
 -- no tool_call_update: a turn never starts with one, but Claude sends a call you stopped its last one
 local OWN_TURN_UPDATES = { agent_message_chunk = true, agent_thought_chunk = true, tool_call = true }
--- a turn that is only a banner (usage limit, sign in) gets no usage_update with a cost, so it also
--- ends once the agent has sent nothing for this long (a running tool reports progress meanwhile)
+-- a turn that is only a banner (sign in) may get no usage_update with a cost, so it also ends once the
+-- agent has sent nothing for this long (a running tool reports progress meanwhile)
 local OWN_TURN_QUIET_MS = 2 * 60 * 1000
 local function end_when_quiet(conn, turn)
   local heard = conn._own_turn_heard
@@ -1643,14 +1694,40 @@ local function end_when_quiet(conn, turn)
     if conn._own_turn ~= turn or conn._active_prompt ~= turn then
       return -- ended another way
     end
-    if conn._own_turn_heard ~= heard then
+    local hangs = busy[turn.options.id] == "lost" and not turn._failure -- watch_network restarts it
+    if conn._own_turn_heard ~= heard or hangs then
       return end_when_quiet(conn, turn) -- the agent spoke since: wait on
     end
     conn._own_turn = nil
     if chat_by_bufnr(turn.options.bufnr) then
       turn:handle_done("end_turn")
     end
-  end, OWN_TURN_QUIET_MS)
+  end, turn._failure and 1000 or OWN_TURN_QUIET_MS) -- nothing follows a failure
+end
+-- Claude Code says in a message of its own that a turn failed (usage limit, lost connection). In a turn it started
+-- itself that is all there is, no error; a prompt of yours can end with it too, as if it were the answer. So the
+-- last thing it does in a turn decides (PromptBuilder.handle_done reads _failure). Its messages have a UUID as
+-- their id, the model's "msg_…"; the output of a command (/usage) has a UUID too, so the text must also start like
+-- such an error.
+local FAILURES = { "You've hit your ", "You've reached your ", "API Error", "Request timed out" }
+local function note_failure(conn, turn, update)
+  local id, text = update.messageId, tostring(vim.tbl_get(update, "content", "text"))
+  if
+    not OWN_TURN_UPDATES[update.sessionUpdate]
+    or (update.sessionUpdate == "agent_message_chunk" and type(id) ~= "string") -- the adapter's (a hook's output)
+    or type(vim.tbl_get(update, "_meta", "claudeCode", "parentToolUseId")) == "string" -- a subagent's
+  then
+    return
+  end
+  local failed = conn.adapter.name == "claude_code"
+    and tostring(id):find("^%x+%-%x+%-%x+%-%x+%-%x+$")
+    and vim.iter(FAILURES):any(function(start)
+      return vim.startswith(text, start)
+    end)
+  turn._failure = failed and text or nil
+  if failed and turn == conn._own_turn then
+    end_when_quiet(conn, turn)
+  end
 end
 local function start_own_turn(conn)
   local chat = conn.chat
@@ -1908,6 +1985,17 @@ local function patch_connection()
       and msg.params.sessionId == self.session_id
       and msg.params.update
     self._heard = vim.uv.now()
+    local turn = self._own_turn
+    -- any session's update counts: a subagent's come under its own session id
+    if turn and type(msg) == "table" and msg.method == "session/update" then
+      self._own_turn_heard = (self._own_turn_heard or 0) + 1
+    end
+    if turn and self._active_prompt ~= turn then
+      self._own_turn = nil -- ended another way (stop, the agent died)
+    elseif not self._active_prompt and type(update) == "table" and OWN_TURN_UPDATES[update.sessionUpdate] then
+      start_own_turn(self)
+    end
+    -- after start_own_turn, which empties the list: such a turn mostly starts with a tool call
     local any = type(msg) == "table"
       and msg.method == "session/update"
       and type(msg.params) == "table"
@@ -1919,15 +2007,8 @@ local function patch_connection()
         self._open_tools[any.toolCallId] = true
       end
     end
-    local turn = self._own_turn
-    -- any session's update counts: a subagent's come under its own session id
-    if turn and type(msg) == "table" and msg.method == "session/update" then
-      self._own_turn_heard = (self._own_turn_heard or 0) + 1
-    end
-    if turn and self._active_prompt ~= turn then
-      self._own_turn = nil -- ended another way (stop, the agent died)
-    elseif not self._active_prompt and type(update) == "table" and OWN_TURN_UPDATES[update.sessionUpdate] then
-      start_own_turn(self)
+    if self._active_prompt and type(update) == "table" then
+      note_failure(self, self._active_prompt, update)
     end
     local result = handle(self, msg)
     if
@@ -1961,6 +2042,14 @@ local function patch_connection()
       self._stopped_prompt = nil
     end
     return store_rpc_response(self, response)
+  end
+  -- a turn that only said it failed (note_failure) ends like one that did
+  local handle_done = PromptBuilder.handle_done
+  function PromptBuilder:handle_done(stop_reason)
+    if self._failure and stop_reason == "end_turn" then
+      return self:handle_error(self._failure)
+    end
+    return handle_done(self, stop_reason)
   end
   -- keep the queued-prompt bar in step with the queue
   local Chat = require("codecompanion.interactions.chat")
@@ -2032,7 +2121,8 @@ local function patch_connection()
     handle_error(self, err)
     if not network.is_lost(tostring(err)) then
       continue_after_limit(self.chat, tostring(err))
-    elseif not self.chat.current_request then -- else a queued prompt went out: that one goes on
+    elseif not (self.chat.current_request or self.chat._net_wait) then
+      -- else a queued prompt went out: that one goes on; or a "continue" waits already
       continue_online(self.chat, "lost its connection")
     end
   end
@@ -2640,12 +2730,14 @@ function M.setup(opts)
     )
   end
   show_progress()
-  vim.api.nvim_create_autocmd({ "FocusGained", "FocusLost" }, {
+  vim.api.nvim_create_autocmd({ "FocusGained", "FocusLost", "UIEnter" }, {
     group = augroup,
     callback = function(ev)
-      focused = ev.event == "FocusGained"
+      focused = ev.event ~= "FocusLost"
     end,
   })
+  -- ChanInfo: a terminal attached with --remote-ui says which process it is only after UIEnter
+  vim.api.nvim_create_autocmd({ "UIEnter", "UILeave", "ChanInfo" }, { group = augroup, callback = follow_terminal })
   -- save the chats with persistence.nvim's session (before mksession), or on quit when no session
   -- is active (persistence.nvim starts with the first file); once per quit
   local quit_saved = false

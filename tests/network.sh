@@ -2,7 +2,7 @@
 
 # "continue" after a lost connection (continue_online, watch_network in lua/codecompanion_agents/init.lua),
 # in headless Neovim with a fake agent (tests/agent.py), a faked network.online and short waits: a turn
-# left hanging by a lost connection is stopped, its agent restarted, and gets "continue" in the same
+# left hanging by a lost connection is stopped, its agent restarted (and told so), and gets "continue" in the same
 # session once online, an unsent draft staying, also when the agent ignores SIGTERM;
 # one is left alone when the connection was never lost (one failed check is no loss, two in a row are),
 # never there, the agent speaks again, a tool call is open or it waits for your answer; a turn failing on a connection error gets "continue" once
@@ -39,12 +39,17 @@ local function result(ms)
   local shown = table.concat(vim.api.nvim_buf_get_lines(chat.bufnr, 0, -1, false), "\n")
   return ("%d prompts, %s, %s"):format(prompts(), shown:find("\ncontinue\n") and "continue" or "none", chat.current_request and "working" or "idle")
 end
+-- does "continue" tell the agent that it is a new process
+local function told()
+  local shown = table.concat(vim.api.nvim_buf_get_lines(chat.bufnr, 0, -1, false), "\n")
+  return shown:find("\ncontinue\nYour process was restarted: ", 1, true) and ", told so" or ", not told"
+end
 if case == "hang" then
   send("wait"); chat.ui.input:add_prompt("my draft"); drop()
   local session = conn.session_id
   out = result(3000) .. ", " .. chat.ui.input:get_prompt()
   local loaded = vim.iter(vim.fn.readfile(vim.env.AGENT_LOG)):any(function(l) return vim.startswith(l, "session/load " .. session) end)
-  out = out .. (loaded and conn.session_id == session and ", restarted in its session" or ", not restarted")
+  out = out .. (loaded and conn.session_id == session and ", restarted in its session" or ", not restarted") .. told()
 elseif case == "stubborn" then send("wait"); drop(); out = result(3000)
 elseif case == "steady" then send("wait"); out = result(900)
 elseif case == "blocked" then send("wait"); vim.wait(200); online = true; out = result(900)
@@ -75,7 +80,7 @@ elseif case == "asks" then send("wait"); conn._pending_permissions.x = {}; drop(
 elseif case == "error" then
   online = false; send("offline"); vim.wait(400)
   local before = prompts(); online = true
-  out = before .. " then " .. result(3000)
+  out = before .. " then " .. result(3000) .. told()
 elseif case == "yours" then
   online = false; send("offline"); vim.wait(300); send("mine"); vim.wait(300); online = true
   out = result(100); vim.wait(400); out = prompts() .. " prompts"
@@ -104,7 +109,7 @@ wait
 
 source "$repo/tests/lib.sh"
 got() { cat "$work/$1/out" 2>/dev/null || tail -n 3 "$work/$1/err"; }
-check "2 prompts, continue, idle, my draft, restarted in its session" "$(got hang)" 'a turn hung by a lost connection is restarted and continued, the draft stays'
+check "2 prompts, continue, idle, my draft, restarted in its session, told so" "$(got hang)" 'a turn hung by a lost connection is restarted, continued and told so, the draft stays'
 check "2 prompts, continue, idle" "$(got stubborn)" 'so is one whose agent ignores being asked to end'
 check "1 prompts, none, working" "$(got steady)" 'a silent turn whose connection was never lost is left alone'
 check "1 prompts, none, working" "$(got blip)" 'nor is one failed check, also when its lookup hangs for a while'
@@ -113,7 +118,7 @@ check "1 prompts, none, working" "$(got blocked)" 'a check that never succeeded 
 check "1 prompts, none, working" "$(got speaks)" 'an agent that speaks again is left alone'
 check "1 prompts, none, working; 2 prompts, continue, idle" "$(got tool)" 'an open tool call gets the longer wait'
 check "1 prompts, none, working" "$(got asks)" 'a turn waiting for your answer is left alone'
-check "1 then 2 prompts, continue, idle" "$(got error)" 'a connection error gets "continue" once online, not before'
+check "1 then 2 prompts, continue, idle, not told" "$(got error)" 'a connection error gets "continue" once online, not before, and in the same process no more than that'
 check "2 prompts" "$(got yours)" 'a prompt you send first cancels it'
 check "4 prompts" "$(got forever)" 'it gives up after as many retries as there are waits'
 

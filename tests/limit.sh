@@ -23,8 +23,9 @@ local notes, timers, sent, out = {}, {}, {}, {}
 vim.notify = function(msg) table.insert(notes, msg) end
 vim.cmd("CodeCompanionChat adapter=opencode")
 local chat = require("codecompanion").last_chat()
+vim.wait(5000, function() return chat.acp_connection ~= nil end, 10)
 chat.submit = function(self) -- not really sent
-  table.insert(sent, self.ui.input:get_prompt())
+  table.insert(sent, (self.ui.input:get_prompt():gsub("\n", " / ")))
   self.ui.input:clear_prompt()
 end
 local defer, real_time = vim.defer_fn, os.time
@@ -34,6 +35,7 @@ end
 local Handler = require("codecompanion.interactions.chat.acp.handler")
 local function fail(msg)
   timers = {}
+  chat.acp_connection._open_tools = {} -- as in a turn
   Handler.new(chat):handle_error(msg)
 end
 local reset = os.time() + 2 * 3600 -- the wait is the same whatever time the test runs
@@ -116,7 +118,7 @@ C.load_session = function(...)
   return load_session(...)
 end
 require("codecompanion.interactions.chat").submit = function(self)
-  sent = self.acp_connection.session_id .. " " .. self.ui.input:get_prompt()
+  sent = self.acp_connection.session_id .. " " .. self.ui.input:get_prompt():gsub("\n", " / ")
 end
 vim.cmd("CodeCompanionRestore")
 vim.wait(20000, function() return sent ~= nil end)
@@ -146,7 +148,8 @@ case ${got[8]:-} in
 "Closed OpenCode · "*'its "continue" after the usage limit is cancelled'*) check yes yes 'a waiting chat replaced by a new one: the toast says "continue" is cancelled' ;;
 *) check 'its "continue" … is cancelled' "${got[8]:-}" 'a waiting chat replaced by a new one: the toast says "continue" is cancelled' ;;
 esac
-check "ses_waiting continue" "$(cat "$work/out2" 2>/dev/null)" 'a restored chat whose limit has reset gets "continue"'
+gone='Your process was restarted: the commands, monitors and timers you had running in the background are gone.'
+check "ses_waiting continue / $gone" "$(cat "$work/out2" 2>/dev/null)" 'a restored chat whose limit has reset gets "continue", which tells the new process so'
 
 [ "$fails" = 0 ] && echo "ok: codecompanion limit"
 exit "$fails"
