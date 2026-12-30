@@ -3,7 +3,8 @@
 # CodeCompanion prompt navigation (lua/codecompanion_agents/init.lua) in headless
 # Neovim: in the prompt input <C-p>/<C-n> recall earlier prompts (newest first, stop at the
 # oldest, past the newest back to empty, never over your own draft); in the chat history they
-# jump between answers. Every prompt queued during a turn shows in the prompt's bar. Runs with tests/init.lua.
+# jump between answers. Every prompt queued during a turn shows in the prompt's bar,
+# also after the chat was hidden meanwhile. Runs with tests/init.lua.
 # usage: tests/prompts.sh
 
 set -u
@@ -80,6 +81,17 @@ chat:btw("next turn")
 table.insert(out, bar() .. ";" .. #chat._queued)
 chat:_inject_btw()
 table.insert(out, "[" .. bar() .. "]")
+-- a queue that changes while the chat is hidden (<leader>ac): the bar is right when it is shown again
+local toggle = require("codecompanion_agents").toggle
+chat:btw("one")
+toggle()
+chat:btw("two")
+toggle()
+local grown = bar()
+toggle()
+chat:_inject_btw()
+toggle()
+table.insert(out, grown .. ";[" .. bar() .. "]")
 -- the chat closed while its prompt picker is open: picking a prompt then gives no error
 require("codecompanion_agents").find_prompt()
 local p
@@ -113,7 +125,8 @@ check "⏳ Queued, sent when OpenCode finishes: fix 100%% of it" "${got[9]:-}" '
 check "⏳ 3 queued: 1. fix 100%% of it 2. long… 3. third;true;3" "${got[10]:-}" 'every queued prompt shows, cut to fit'
 check "⏳ Queued, sent when OpenCode finishes: next turn;1" "${got[11]:-}" 'sent prompts leave the list'
 check "[]" "${got[12]:-}" 'an empty queue clears the bar'
-check "true;" "${got[13]:-}" 'picking a prompt after its chat closed gives no error'
+check "⏳ 2 queued: 1. one 2. two;[]" "${got[13]:-}" 'a queue that changed while the chat was hidden shows right once it is shown again'
+check "true;" "${got[14]:-}" 'picking a prompt after its chat closed gives no error'
 
 [ "$fails" = 0 ] && echo "ok: codecompanion prompts"
 exit "$fails"

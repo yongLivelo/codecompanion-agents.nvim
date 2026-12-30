@@ -471,6 +471,7 @@ local function chat_by_bufnr(bufnr)
 end
 
 local render_loaded -- defined with load_into below
+local show_queue -- defined below user_prompts
 
 -- What you wrote in a chat and the agent hasn't got: a prompt queued during a turn, then the draft
 local function unsent(chat)
@@ -638,6 +639,9 @@ local function track_chat_windows()
       local chat = ev.data and chat_by_bufnr(ev.data.bufnr)
       if chat then
         chat._hidden = ev.match == "CodeCompanionChatHidden"
+        if chat._queued and not chat._hidden then
+          show_queue(chat) -- the bar it had when hidden comes back, the queue may have changed since
+        end
       end
     end,
   })
@@ -828,7 +832,7 @@ end
 -- Prompts sent while the agent is busy are queued until the turn ends (CodeCompanion joins them in
 -- chat._btw; chat._queued lists them one by one); show them all in the prompt window's bar, each
 -- cut to its share of the width, so none is forgotten.
-local function show_queue(chat)
+show_queue = function(chat)
   local input = chat.ui and chat.ui.input
   if not (input and input:is_visible()) then
     return
@@ -1195,11 +1199,22 @@ end
 -- Close the open chats among picker items, then on_done(). Closing a chat sends the agent
 -- session/close and waits up to 2 s for it; from a coroutine that wait yields, so Neovim stays usable.
 local function close_items(items, on_done)
-  require("codecompanion.utils.async").sync(function()
+  local async = require("codecompanion.utils.async")
+  async.sync(function()
     for _, item in ipairs(items) do
       local chat = item.bufnr and chat_by_bufnr(item.bufnr)
       if chat then
+        local handle = chat.adapter.name == "agy" and chat.acp_connection and chat.acp_connection._state.handle
         chat:close()
+        -- agy has its conversation open until it has ended, and delete_agy refuses one that is: wait, 3 s at most
+        for _ = 1, 60 do
+          if not handle or handle:is_closing() then
+            break
+          end
+          async.wait(function(step)
+            vim.defer_fn(step, 50)
+          end)
+        end
       end
     end
     vim.schedule(on_done)
